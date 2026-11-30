@@ -655,14 +655,125 @@ class TestComponentSync:
         components = sc.collect_schematic_components([project / "s.kicad_sch"])
         sc.place_missing_footprints(tree, components, pcb_tools._resolve_footprint)
 
-        # A mounting hole is on the board and in no schematic — it must stay
-        # unless removal was asked for.
+        # A part whose symbol is gone stays unless removal was asked for.
         del components["C1"]
+        c1 = ped.find_footprint_by_reference(tree, "C1")
+        sch_io.find_children(c1, "pad")[0].append([sch_io.sym("net"), "GND"])
         assert sc.list_orphan_footprints(tree, components) == ["C1"]
         assert ped.find_footprint_by_reference(tree, "C1") is not None
 
         assert sc.remove_orphan_footprints(tree, components) == ["C1"]
         assert ped.find_footprint_by_reference(tree, "C1") is None
+
+    def test_board_only_parts_are_never_orphans(self, project):
+        """OP-58: remove_extra deleted the mounting holes. Kept: board_only,
+        locked, MountingHole / Fiducial library parts, no pad on a net."""
+        from kicad_claude.adapters import pcb_editor as ped
+        from kicad_claude.tools.pcb import layout as pcb_tools
+        from kicad_claude.adapters import sch_sync as sc
+
+        mcp = self._mcp()
+        self._build_schematic(mcp)
+        tree = sch_io.parse_file(project / "s.kicad_pcb")
+        components = sc.collect_schematic_components([project / "s.kicad_sch"])
+        sc.place_missing_footprints(tree, components, pcb_tools._resolve_footprint)
+        for ref in ("R1", "C1"):
+            for pad in sch_io.find_children(ped.find_footprint_by_reference(tree, ref), "pad"):
+                pad.append([sch_io.sym("net"), "GND"])
+        hole = pcb_tools._resolve_footprint("MountingHole:MountingHole_3.2mm_M3_Pad_Via")
+        ped.add_footprint(tree, qualified_lib_id="MountingHole:MountingHole_3.2mm_M3_Pad_Via",
+                          reference="H1", value="MH", x_mm=5, y_mm=5,
+                          fp_def_node=ped.fetch_footprint_def(hole))
+        for pad in sch_io.find_children(ped.find_footprint_by_reference(tree, "H1"), "pad"):
+            pad.append([sch_io.sym("net"), "GND"])
+        r1 = ped.find_footprint_by_reference(tree, "R1")
+        c1 = ped.find_footprint_by_reference(tree, "C1")
+        ped.set_footprint_attr_flags(r1, {"board_only": True})
+        c1.insert(2, [sch_io.sym("locked"), sch_io.sym("yes")])
+        assert sc.remove_orphan_footprints(tree, {}) == []
+
+        c1.remove(sch_io.find_child(c1, "locked"))
+        for pad in sch_io.find_children(c1, "pad"):
+            pad.remove(sch_io.find_child(pad, "net"))
+        assert sc.remove_orphan_footprints(tree, {}) == []  # no pad on a net
+
+    def test_a_changed_footprint_is_swapped_in_place(self, project):
+        """OP-57: a symbol's new Footprint replaced nothing on the board."""
+        from kicad_claude.adapters import pcb_editor as ped
+        from kicad_claude.tools.pcb import layout as pcb_tools
+        from kicad_claude.adapters import sch_sync as sc
+
+        mcp = self._mcp()
+        self._build_schematic(mcp)
+        tree = sch_io.parse_file(project / "s.kicad_pcb")
+        components = sc.collect_schematic_components([project / "s.kicad_sch"])
+        sc.place_missing_footprints(tree, components, pcb_tools._resolve_footprint)
+        sc.sync_footprint_fields(tree, components)
+        ped.move_footprint(tree, "R1", 12.7, 7.62, rotation=90)
+        r1 = ped.find_footprint_by_reference(tree, "R1")
+        r1.insert(2, [sch_io.sym("locked"), sch_io.sym("yes")])
+        old_uuid = sch_io.find_child(r1, "uuid")[1]
+        old_at = list(sch_io.find_child(r1, "at")[1:])
+        old_ref = copy.deepcopy(next(p for p in sch_io.find_children(r1, "property")
+                                     if p[1] == "Reference"))
+
+        components["R1"]["footprint"] = "Resistor_SMD:R_0805_2012Metric"
+        out = sc.swap_changed_footprints(tree, components, pcb_tools._resolve_footprint)
+        assert out == {"swapped": [{"reference": "R1",
+                                    "from": "Resistor_SMD:R_0603_1608Metric",
+                                    "to": "Resistor_SMD:R_0805_2012Metric"}],
+                       "skipped": []}
+        r1 = ped.find_footprint_by_reference(tree, "R1")
+        assert r1[1] == "Resistor_SMD:R_0805_2012Metric"
+        assert sch_io.find_child(r1, "uuid")[1] == old_uuid
+        assert list(sch_io.find_child(r1, "at")[1:]) == old_at
+        assert sch_io.find_child(r1, "locked") is not None
+        assert next(p for p in sch_io.find_children(r1, "property")
+                    if p[1] == "Reference") == old_ref
+        assert ped._footprint_property(r1, "MPN") == "RC0603FR-0710KL"
+        assert sch_io.find_child(r1, "path") is not None
+        assert sc.sync_footprint_fields(tree, components) == []  # nothing lost
+        assert sc.swap_changed_footprints(tree, components,
+                                          pcb_tools._resolve_footprint)["swapped"] == []
+
+        # Back side (OP-60): swapped too, and the new part stays on the back.
+        ped.move_footprint(tree, "R1", 12.7, 7.62, layer="B.Cu")
+        back_at = list(sch_io.find_child(ped.find_footprint_by_reference(tree, "R1"), "at")[1:])
+        components["R1"]["footprint"] = "Resistor_SMD:R_0603_1608Metric"
+        out = sc.swap_changed_footprints(tree, components, pcb_tools._resolve_footprint)
+        assert [s["reference"] for s in out["swapped"]] == ["R1"] and out["skipped"] == []
+        r1 = ped.find_footprint_by_reference(tree, "R1")
+        assert sch_io.find_child(r1, "layer")[1] == "B.Cu"
+        assert list(sch_io.find_child(r1, "at")[1:]) == back_at
+        for pad in sch_io.find_children(r1, "pad"):
+            assert [str(x) for x in sch_io.find_child(pad, "layers")[1:]][0] == "B.Cu"
+
+    def test_a_failed_netlist_step_leaves_the_board_as_it_was(self, project, monkeypatch):
+        """OP-56: the board was saved half-updated before the netlist failed."""
+        from kicad_claude.adapters import kicad_cli, kicad_python
+        from kicad_claude.tools.sch import sync
+
+        mcp = self._mcp()
+        sync.register(mcp)
+        self._build_schematic(mcp)
+        pcb = project / "s.kicad_pcb"
+        before = pcb.read_bytes()
+
+        monkeypatch.setattr(kicad_cli, "export_netlist", lambda *a, **k: None)
+
+        def boom(*_a, **_k):
+            raise kicad_python.KicadPythonError("pcbnew crashed")
+        monkeypatch.setattr(kicad_python, "apply_netlist", boom)
+        with pytest.raises(kicad_python.KicadPythonError):
+            mcp._tool_manager.get_tool("update_pcb_from_schematic").fn()
+        assert pcb.read_bytes() == before
+
+        def no_export(*_a, **_k):
+            raise RuntimeError("kicad-cli failed")
+        monkeypatch.setattr(kicad_cli, "export_netlist", no_export)
+        with pytest.raises(RuntimeError):
+            mcp._tool_manager.get_tool("update_pcb_from_schematic").fn()
+        assert pcb.read_bytes() == before
 
     def test_power_symbols_are_not_components(self, project):
         from kicad_claude.adapters import sch_sync as sc

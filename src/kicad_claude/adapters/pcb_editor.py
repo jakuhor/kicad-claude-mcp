@@ -381,6 +381,203 @@ def refresh_uuids(node: list) -> None:
                 refresh_uuids(child)
 
 
+# --------------------------------------------------------------------------- #
+# Flip to the other side: a port of KiCAD 10's FOOTPRINT::Flip (top / bottom)
+# --------------------------------------------------------------------------- #
+
+_POINT_HEADS = ("start", "end", "center", "mid", "xy")
+_CHAMFER_SWAP = {"top_left": "bottom_left", "bottom_left": "top_left",
+                 "top_right": "bottom_right", "bottom_right": "top_right"}
+_TEXT_HEADS = ("property", "fp_text")
+
+
+def flip_side(layer: str) -> str:
+    """`F.SilkS` <-> `B.SilkS`; inner, user and `*.Cu` layers stay."""
+    if layer.startswith("F."):
+        return "B." + layer[2:]
+    if layer.startswith("B."):
+        return "F." + layer[2:]
+    return layer
+
+
+def _angle(value: float) -> int | float:
+    return int(value) if float(value).is_integer() else round(value, 6)
+
+
+def _norm180(deg: float) -> float:
+    """KiCAD's Normalize180: (-180, 180]."""
+    deg = float(deg) % 360
+    return deg - 360 if deg > 180 else deg
+
+
+def _neg(v):
+    return -v if v else v  # never write -0
+
+
+def _layer_id(name: str) -> int | None:
+    if name.endswith(".Cu") and not name.startswith("*"):
+        try:
+            return pcb_layers.copper_layer_id(name)
+        except ValueError:
+            return None
+    return {n: i for i, n, _t, _u in pcb_layers._USER_LAYERS}.get(name)
+
+
+def _flip_layers(node: list) -> None:
+    for c in node[1:]:
+        if not isinstance(c, list):
+            continue
+        if head_of(c) in ("layer", "layers"):
+            flipped = [flip_side(x) if isinstance(x, str) else x for x in c[1:]]
+            ids = [_layer_id(x) if isinstance(x, str) else None for x in flipped]
+            if head_of(c) == "layers" and None not in ids:
+                # KiCAD writes a layer set in layer-id order: F.Cu, B.Cu stays so.
+                flipped = [x for _i, x in sorted(zip(ids, flipped), key=lambda t: t[0])]
+            c[1:] = flipped
+        elif head_of(c) != "model":  # the 3D model follows the side by itself
+            _flip_layers(c)
+
+
+def _mirror_points(node: list) -> None:
+    """Negate Y of every start / end / center / mid / xy point below `node`."""
+    for c in node[1:]:
+        if not isinstance(c, list):
+            continue
+        if head_of(c) in _POINT_HEADS and len(c) >= 3:
+            c[2] = _neg(c[2])
+        else:
+            _mirror_points(c)
+    if head_of(node) in ("fp_arc", "gr_arc", "arc"):
+        # A mirrored arc runs the other way; KiCAD swaps its ends.
+        start, end = find_child(node, "start"), find_child(node, "end")
+        if start is not None and end is not None:
+            start[1:], end[1:] = end[1:], start[1:]
+
+
+def _mirror_board_points(node: list, y0: float) -> None:
+    """Mirror a footprint zone, stored in board coordinates, about the
+    footprint's Y. Arc ends are not swapped: KiCAD does not swap them."""
+    for c in _walk(node):
+        if head_of(c) in _POINT_HEADS and len(c) >= 3:
+            c[2] = round(2 * y0 - float(c[2]), 6)
+
+
+def _flip_textbox(node: list, fp_angle: float) -> None:
+    """A text box's `(angle)` is written relative to the footprint
+    (normalised to +-720) and left out when 0."""
+    _mirror_points(node)
+    angle = find_child(node, "angle")
+    rel = float(angle[1]) if angle is not None else 0.0
+    new = 180 - (rel + fp_angle) % 360 - _norm180(-fp_angle)
+    while new > 360:
+        new -= 360
+    while new < -360:
+        new += 360
+    if angle is not None and not new:
+        node.remove(angle)
+    elif angle is not None:
+        angle[1] = _angle(new)
+    elif new:
+        margins = find_child(node, "margins") or find_child(node, "end") or find_child(node, "pts")
+        node.insert(node.index(margins) + 1, [sym("angle"), _angle(new)])
+    _toggle_mirror(node)
+
+
+def _flip_text(node: list) -> None:
+    at = find_child(node, "at")
+    if at is not None and len(at) >= 3:
+        at[2] = _neg(at[2])
+        # Not normalised: KiCAD writes 180 - angle as is (0..360 front, -180..180 back).
+        angle = 180 - (float(at[3]) if len(at) > 3 else 0.0)
+        if len(at) > 3:
+            at[3] = _angle(angle)
+        else:
+            at.append(_angle(angle))
+    _toggle_mirror(node)
+
+
+def _toggle_mirror(node: list) -> None:
+    layer = find_child(node, "layer")
+    if layer is None or not str(layer[1]).startswith(("F.", "B.")):
+        return  # KiCAD mirrors side-specific text only
+    effects = find_child(node, "effects")
+    if effects is None:
+        effects = [sym("effects")]
+        node.append(effects)
+    justify = find_child(effects, "justify")
+    words = [str(w) for w in justify[1:]] if justify else []
+    if "mirror" in words:
+        justify[1:] = [w for w in justify[1:] if str(w) != "mirror"]
+        if len(justify) == 1:
+            effects.remove(justify)
+    elif justify is not None:
+        justify.append(sym("mirror"))
+    else:
+        effects.append([sym("justify"), sym("mirror")])
+
+
+def _flip_pad(pad: list) -> None:
+    at = find_child(pad, "at")
+    if at is not None and len(at) >= 3:
+        at[2] = _neg(at[2])
+        if len(at) > 3:
+            at[3] = _angle((-float(at[3])) % 360)
+    for node in _walk(pad):
+        h = head_of(node)
+        if h in ("offset", "rect_delta") and len(node) >= 3:
+            node[2] = _neg(node[2])
+        elif h == "chamfer":
+            node[1:] = [sym(_CHAMFER_SWAP.get(str(w), str(w))) for w in node[1:]]
+    for prims in find_children(pad, "primitives"):
+        _mirror_points(prims)
+
+
+def _walk(node: list):
+    for c in node[1:]:
+        if isinstance(c, list):
+            yield c
+            yield from _walk(c)
+
+
+def flip_footprint(fp: list) -> None:
+    """Move a placed footprint to the other board side, in place, as KiCAD's
+    Flip (top / bottom, around the footprint's own position) writes it.
+
+    Local Y of every graphic, text and pad is negated, every `F.*` layer
+    becomes `B.*` and back, pad angles are negated, text angles become
+    180 - angle and side-specific text toggles `justify mirror`. The
+    footprint angle is negated; its zones, stored in board coordinates, are
+    mirrored about its Y. Flipping twice gives back the same footprint.
+    Checked against pcbnew's own flip on 80 library footprints, both ways.
+    """
+    if find_child(fp, "dimension") is not None:
+        # shortcut: KiCAD re-derives a dimension's text placement; port it if needed.
+        raise ValueError(f"{get_footprint_reference(fp)} holds a dimension, which this "
+                         "editor cannot flip: flip it in KiCAD")
+    at = find_child(fp, "at")
+    y0 = float(at[2]) if at is not None and len(at) >= 3 else 0.0
+    fp_angle = float(at[3]) if at is not None and len(at) > 3 else 0.0
+    for child in fp[1:]:
+        h = head_of(child)
+        if h in _TEXT_HEADS:
+            _flip_text(child)
+        elif h == "pad":
+            _flip_pad(child)
+        elif h == "zone":
+            _mirror_board_points(child, y0)
+        elif h == "fp_text_box":
+            _flip_textbox(child, fp_angle)
+        elif h in ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve"):
+            _mirror_points(child)
+    _flip_layers(fp)
+    if at is not None and len(at) > 3:
+        angle = _norm180(-float(at[3]))
+        if angle:
+            at[3] = _angle(angle)
+        else:
+            del at[3:]
+
+
 def _build_placed_footprint(
     fp_def: list,
     qualified_lib_id: str,
@@ -461,6 +658,7 @@ def add_footprint(
     xk, yk = pcb_to_file_xy(x_mm, y_mm)
     rot = normalize_rotation(rotation)
 
+    back = layer == "B.Cu"
     placed = _build_placed_footprint(
         fp_def_node,
         qualified_lib_id=qualified_lib_id,
@@ -468,11 +666,71 @@ def add_footprint(
         value=value,
         x_k=xk,
         y_k=yk,
-        rotation_deg=rot,
-        layer=layer,
+        rotation_deg=(-rot) % 360 if back else rot,
+        layer="F.Cu",
     )
+    if back:  # a back-side part is the front one at the mirrored angle, flipped
+        flip_footprint(placed)
     tree.append(placed)
     return placed
+
+
+# Attr flags that come from the symbol, not the library: a swap keeps them.
+_SYMBOL_ATTRS = ("exclude_from_pos_files", "exclude_from_bom", "exclude_from_sim", "dnp")
+
+
+def swap_footprint(tree: list, reference: str, *, qualified_lib_id: str,
+                   fp_def_node: list) -> list:
+    """Replace a placed footprint by another library footprint, in place.
+
+    Kept, as KiCAD's "Change Footprint": uuid, position, rotation, `locked`,
+    the schematic link, every field (Reference, Value, Datasheet, user fields)
+    with its layout and the symbol-driven attr flags. Pads and graphics come
+    from the new footprint; pad nets are left to the netlist step. Returns
+    the new node.
+    """
+    index = next((i for i, c in enumerate(tree) if is_call(c, "footprint")
+                  and get_footprint_reference(c) == reference), None)
+    if index is None:
+        raise KeyError(f"no footprint with reference {reference!r}")
+    old = tree[index]
+    layer = find_child(old, "layer")
+    back = layer is not None and str(layer[1]) == "B.Cu"
+    rot = get_footprint_rotation(old)
+    at = find_child(old, "at")
+    value = _footprint_property(old, "Value") or get_fp_text(old, "value") or ""
+    new = _build_placed_footprint(
+        fp_def_node, qualified_lib_id=qualified_lib_id, reference=reference,
+        value=value, x_k=float(at[1]) if at else 0.0, y_k=float(at[2]) if at else 0.0,
+        rotation_deg=(-rot) % 360 if back else rot, layer="F.Cu",
+    )
+    if back:  # built on the front at the mirrored angle, then flipped over
+        flip_footprint(new)
+    old_uuid = find_child(old, "uuid")
+    if old_uuid is not None:
+        find_child(new, "uuid")[1] = old_uuid[1]
+    locked = find_child(old, "locked")
+    if locked is not None:
+        new.insert(2, copy.deepcopy(locked))
+
+    for prop in find_children(old, "property"):
+        name = str(prop[property_name_index(prop)])
+        slot = next((k for k, c in enumerate(new) if is_call(c, "property")
+                     and str(c[property_name_index(c)]) == name), None)
+        if slot is not None:
+            new[slot] = copy.deepcopy(prop)
+        elif name not in ("Reference", "Value"):  # a legacy lib spells these as fp_text
+            last = max((k for k, c in enumerate(new) if is_call(c, "property")),
+                       default=new.index(find_child(new, "at")))
+            new.insert(last + 1, copy.deepcopy(prop))
+
+    set_footprint_link(new, {k: str(n[1]) for k in _LINK_KEYS
+                             if (n := find_child(old, k)) is not None and len(n) > 1})
+    attr = find_child(old, "attr")
+    kept = [str(t) for t in attr[1:]] if attr else []
+    set_footprint_attr_flags(new, {f: True for f in _SYMBOL_ATTRS if f in kept})
+    tree[index] = new
+    return new
 
 
 def set_footprint_property(fp: list, name: str, value: str) -> bool:
@@ -672,6 +930,9 @@ def move_footprint(
         raise KeyError(f"no footprint with reference {reference!r}")
     if layer is not None and layer not in ("F.Cu", "B.Cu"):
         raise ValueError(f"layer must be 'F.Cu' or 'B.Cu' (got {layer!r})")
+    side = find_child(fp, "layer")
+    if layer is not None and (str(side[1]) if side else "F.Cu") != layer:
+        flip_footprint(fp)  # KiCAD's Flip, around the old position; then move
 
     xk, yk = pcb_to_file_xy(x_mm, y_mm)
     old_rot = get_footprint_rotation(fp)
@@ -696,11 +957,6 @@ def move_footprint(
         rotate_footprint_pads(fp, rot - old_rot)
     move_footprint_zones(fp, old_frame, (float(at[1]), float(at[2]),
                                          float(get_footprint_rotation(fp))))
-
-    if layer is not None:
-        layer_node = find_child(fp, "layer")
-        if layer_node:
-            layer_node[1] = layer
 
 
 _SIDES = {"left": (-1, 0), "right": (1, 0), "top": (0, -1), "bottom": (0, 1)}

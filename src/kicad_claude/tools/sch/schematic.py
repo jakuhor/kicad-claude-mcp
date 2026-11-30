@@ -201,12 +201,13 @@ def register(mcp) -> None:
         snap_to_grid: bool = True,
         footprint: str = "",
         fields: dict[str, str] | None = None,
+        unit: int = 1,
     ) -> dict:
         """Place a library symbol on the active sheet. `lib_id` "Lib:Name";
-        `reference` must be unique; `x_mm` / `y_mm` KiCAD coords (Y down),
-        snapped to 1.27 mm unless `snap_to_grid=False`; `rotation` 0/90/180/270
-        CCW; `footprint` "Lib:FP" (empty = library default); `fields` extra
-        properties (new ones hidden).
+        `reference` unique, or reused with `unit` for another unit; `x_mm` /
+        `y_mm` KiCAD coords (Y down), snapped to 1.27 mm unless
+        `snap_to_grid=False`; `rotation` 0/90/180/270 CCW; `footprint`
+        "Lib:FP" (empty = lib default); `fields` extra properties.
 
         Details:
 
@@ -224,9 +225,15 @@ def register(mcp) -> None:
                  "Tolerance": "1%"}. Existing fields (Datasheet, Description)
                 are overwritten; new ones are added hidden. Reference, Value
                 and Footprint go through their own arguments.
+            unit: which unit of a multi-unit part to place (1 = A, 2 = B, …).
+                To place unit C of an existing U9, call again with
+                reference="U9", the same lib_id and value, unit=3. The new
+                unit takes Footprint, Datasheet, Description and user fields
+                from the placed one.
 
-        Returns the placed symbol's identity, with the snapped position.
-        Refuses if `reference` already exists.
+        Returns the placed symbol's identity, with the snapped position and
+        `unit` / `unit_count`. Refuses if `reference` already exists, unless
+        it is another unit of the same part not yet placed on this sheet.
         """
         fields = dict(fields or {})
         reserved = {"Reference", "Value", "Footprint"} & set(fields)
@@ -261,6 +268,7 @@ def register(mcp) -> None:
             footprint=footprint or meta.get("default_footprint", ""),
             datasheet=meta.get("datasheet", "~"),
             description=meta.get("description", ""),
+            unit=unit,
         )
         for name, val in fields.items():
             if ed.get_symbol_property(node, name) is None:
@@ -285,6 +293,8 @@ def register(mcp) -> None:
             "position_mm": [x_mm, y_mm],
             "rotation": rotation,
             "pin_count": meta.get("pin_count", 0),
+            "unit": unit,
+            "unit_count": ed.unit_count(sym_def),
             "sheet": state.get_active_sheet_filename() or "root",
             "backup": str(backup) if backup else None,
         }
@@ -664,16 +674,18 @@ def register(mcp) -> None:
         pin_map: dict[str, str] | None = None,
         value: str | None = None,
     ) -> dict:
-        """Swap a placed symbol's library part, keeping reference, position, uuid,
-        instances and flags (the PCB association stays). `pin_map={"old":
+        """Swap a placed symbol's library part (all units on the sheet), keeping
+        identity, position and flags (PCB association stays). `pin_map={"old":
         "new"}` moves wiring on mapped pins; by default shared pin numbers map.
         Returns `left_dangling` and `new_pins_unconnected`: check both, then
         `run_erc`.
 
         Details:
 
-        The placement is edited in place. Kept: reference, position, rotation,
-        mirror, unit, uuid, the `(instances ...)` block, the flags, every user
+        Every unit of the reference on the sheet is swapped and keeps its unit
+        number (`units_replaced`; per-pin entries then carry `unit`). Units on
+        other sheets are named in `warnings`. The placement is edited in
+        place. Kept: reference, position, rotation, mirror, unit, uuid, the `(instances ...)` block, the flags, every user
         field (MPN, Manufacturer, ...), Footprint and the field layout, so the
         PCB keeps its footprint association. Datasheet and Description come
         from the new part; Value changes only with `value`. A kept Footprint
@@ -715,6 +727,14 @@ def register(mcp) -> None:
         )
         result["sheet"] = state.get_active_sheet_filename() or "root"
         result["backup"] = str(backup) if backup else None
+        # A part's units may sit on several sheets; this call swapped only these.
+        elsewhere = [q.name for q in ed.hierarchy_sch_paths(state.get_active().sch_path)
+                     if Path(q).resolve() != Path(path).resolve()
+                     and ed.symbols_by_reference(sch_io.parse_file(q), reference)]
+        if elsewhere:
+            result.setdefault("warnings", []).append(
+                f"{reference} also has units on {', '.join(elsewhere)}, not swapped: "
+                "re-run replace_symbol with sheet= for each")
         return result
 
     # ----- Cached library definitions ------------------------------------- #

@@ -981,8 +981,8 @@ def test_plugin_passes_every_distributor_key_as_a_sensitive_option():
     env = manifest["mcpServers"]["kicad"]["env"]
     keys = {"MOUSER_API_KEY", "TME_APP_TOKEN", "TME_APP_SECRET", "FARNELL_API_KEY",
             "DIGIKEY_CLIENT_ID", "DIGIKEY_CLIENT_SECRET"}
-    assert set(env) == keys
+    assert set(env) == keys | {"KICAD_PYTHON"}
     for name, value in env.items():
         option = re.fullmatch(r"\$\{user_config\.(\w+)\}", value).group(1)
-        assert options[option]["sensitive"] is True, name
-        assert not options[option].get("required"), name  # every source is optional
+        assert options[option]["sensitive"] is (name in keys), name
+        assert not options[option].get("required"), name  # every option is optional

@@ -155,11 +155,7 @@ def test_remove_footprint(blank_project):
 
 def test_move_footprint(blank_project):
     tree = sch_io.parse_file(blank_project["pcb"])
-    fp_def = _make_synth_fp_def()
-    ed.add_footprint(
-        tree, qualified_lib_id="MiniFP:Mini_R_0603", reference="R1",
-        value="10k", x_mm=10, y_mm=10, fp_def_node=fp_def,
-    )
+    _placed(tree)
     ed.move_footprint(tree, "R1", x_mm=30, y_mm=25, rotation=90, layer="B.Cu")
     fp = ed.find_footprint_by_reference(tree, "R1")
     at = sch_io.find_child(fp, "at")
@@ -168,6 +164,148 @@ def test_move_footprint(blank_project):
     assert at[2] == 25.0
     assert at[3] == 90
     assert layer[1] == "B.Cu"
+    # OP-60: a real flip — the pads went along, not only the header.
+    assert sch_io.find_children(fp, "pad")
+    for pad in sch_io.find_children(fp, "pad"):
+        assert all(str(x).startswith("B.") for x in sch_io.find_child(pad, "layers")[1:])
+
+
+# ===== Flip (OP-60) ======================================================== #
+
+
+def _fp_with_pads() -> list:
+    from kicad_claude.adapters import library_create
+
+    return library_create.build_footprint_node(
+        qualified_lib_id="My:R_test",
+        pads=[{"number": "1", "x_mm": -0.8, "y_mm": 0.3, "size_x_mm": 0.8, "size_y_mm": 0.9},
+              {"number": "2", "x_mm": 0.8, "y_mm": 0.3, "size_x_mm": 0.8, "size_y_mm": 0.9}])
+
+
+def _placed(tree, ref="R1", **kw):
+    ed.add_footprint(tree, qualified_lib_id="My:R_test", reference=ref,
+                     value="10k", x_mm=kw.pop("x_mm", 10), y_mm=kw.pop("y_mm", 10),
+                     fp_def_node=_fp_with_pads(), **kw)
+    return ed.find_footprint_by_reference(tree, ref)
+
+
+def test_flip_follows_kicads_rules(blank_project):
+    tree = sch_io.parse_file(blank_project["pcb"])
+    fp = _placed(tree, rotation=90)
+    pad = sch_io.find_children(fp, "pad")[0]
+    pad_at = list(sch_io.find_child(pad, "at")[1:])
+    ref = next(p for p in sch_io.find_children(fp, "property") if p[1] == "Reference")
+    ref_at = list(sch_io.find_child(ref, "at")[1:])
+
+    ed.flip_footprint(fp)
+    assert sch_io.find_child(fp, "layer")[1] == "B.Cu"
+    assert sch_io.find_child(fp, "at")[3] == -90          # angle negated, +-180
+    assert list(sch_io.find_child(pad, "at")[1:]) == [pad_at[0], -pad_at[1] or 0,
+                                                      (-pad_at[2]) % 360]
+    assert [str(x) for x in sch_io.find_child(pad, "layers")[1:]] == [
+        "B.Cu", "B.Mask", "B.Paste"]
+    assert list(sch_io.find_child(ref, "at")[1:]) == [ref_at[0], -ref_at[1] or 0,
+                                                      180 - ref_at[2]]
+    assert sch_io.find_child(ref, "layer")[1] == "B.SilkS"
+    justify = sch_io.find_child(sch_io.find_child(ref, "effects"), "justify")
+    assert "mirror" in [str(w) for w in justify[1:]]
+
+
+def test_flipping_twice_gives_back_the_same_footprint(blank_project):
+    import copy
+
+    tree = sch_io.parse_file(blank_project["pcb"])
+    for i, rot in enumerate((0, 90, 180, 270)):
+        fp = _placed(tree, ref=f"R{i}", rotation=rot)
+        ed.flip_footprint(fp)  # once to reach KiCAD's canonical form (layer order, angle)
+        back = copy.deepcopy(fp)
+        ed.flip_footprint(fp)
+        assert fp != back
+        ed.flip_footprint(fp)
+        assert fp == back
+
+
+def test_add_footprint_on_the_back_is_a_flipped_part(blank_project):
+    tree = sch_io.parse_file(blank_project["pcb"])
+    back = _placed(tree, ref="R1", rotation=90, layer="B.Cu")
+    front = _placed(tree, ref="R2", rotation=270)
+    ed.flip_footprint(front)
+    strip = lambda fp: [c for c in fp if not (sch_io.is_call(c, "property")  # noqa: E731
+                                              or sch_io.is_call(c, "uuid"))]
+    pads = lambda fp: [sch_io.dumps(sch_io.find_child(p, "layers"))  # noqa: E731
+                       + sch_io.dumps(sch_io.find_child(p, "at"))
+                       for p in sch_io.find_children(fp, "pad")]
+    assert sch_io.find_child(back, "at")[3] == 90
+    assert pads(back) == pads(front)
+    assert len(strip(back)) == len(strip(front))
+
+
+def test_a_footprint_with_a_dimension_is_not_flipped(blank_project):
+    tree = sch_io.parse_file(blank_project["pcb"])
+    fp = _placed(tree)
+    fp.append([sexpdata.Symbol("dimension"), [sexpdata.Symbol("type"), sexpdata.Symbol("aligned")]])
+    with pytest.raises(ValueError, match="dimension"):
+        ed.flip_footprint(fp)
+
+
+_KICAD_FLIP = """
+import sys, pcbnew
+b = pcbnew.LoadBoard(sys.argv[1]); pcbnew.SaveBoard(sys.argv[1], b)
+b = pcbnew.LoadBoard(sys.argv[1])
+for fp in b.GetFootprints():
+    fp.Flip(fp.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+pcbnew.SaveBoard(sys.argv[2], b)
+print("ok")
+"""
+
+
+@pytest.mark.slow
+def test_flip_matches_pcbnew(blank_project, tmp_path):
+    """The port against KiCAD's own Flip, on library parts with arcs, custom
+    and chamfered pads, a trapezoid, footprint zones and text boxes."""
+    from kicad_claude.adapters import kicad_python
+
+    lib = Path("C:/Program Files/KiCad/10.0/share/kicad/footprints")
+    if kicad_python.find_kicad_python() is None or not lib.is_dir():
+        pytest.skip("KiCAD 10 with its footprint libraries not installed")
+    parts = ["Resistor_SMD:R_0603_1608Metric", "RF_Module:ESP32-WROOM-32",
+             "Package_TO_SOT_THT:Analog_TO-46-4_ThermalShield",
+             "Battery:BatteryHolder_Keystone_1057_1x2032",
+             "Converter_DCDC:Converter_DCDC_Murata_MYRxP",
+             "Diode_SMD:D_SMA-SMB_Universal_Handsoldering", "RF_Module:Raytac_MDBT42Q",
+             "Module:RaspberryPi_Pico_Common_SMD"]
+    tree = sch_io.parse_file(blank_project["pcb"])
+    for i, lib_id in enumerate(parts):
+        nick, name = lib_id.split(":")
+        fp_def = ed.fetch_footprint_def(lib / f"{nick}.pretty" / f"{name}.kicad_mod")
+        for j, rot in enumerate((0, 90, 180, 270)):
+            ed.add_footprint(tree, qualified_lib_id=lib_id, reference=f"U{i}{j}",
+                             value=name, x_mm=20 + 40 * j, y_mm=20 + 40 * i,
+                             rotation=rot, fp_def_node=fp_def)
+    front, back = tmp_path / "front.kicad_pcb", tmp_path / "back.kicad_pcb"
+    sch_io.write_file(front, tree)
+    kicad_python._run_pcbnew_script(_KICAD_FLIP, str(front), str(back), timeout=300)
+
+    def key(c):
+        u = sch_io.find_child(c, "uuid") if isinstance(c, list) else None
+        return (sch_io.head_of(c), str(u[1])) if u else (str(c),)
+
+    def close(a, b):
+        if isinstance(a, list) and isinstance(b, list):
+            return len(a) == len(b) and all(close(x, y) for x, y in zip(a, b))
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return abs(a - b) < 1e-4
+        return str(a) == str(b)
+
+    ours, kicad = sch_io.parse_file(front), sch_io.parse_file(back)
+    for fp in ed.iter_footprints(ours):
+        ref = ed.get_footprint_reference(fp)
+        ed.flip_footprint(fp)
+        want = {key(c): c for c in ed.find_footprint_by_reference(kicad, ref)[1:]}
+        got = {key(c): c for c in fp[1:]}  # pcbnew re-sorts graphics: match by uuid
+        assert set(got) == set(want), ref
+        bad = [k for k in got if not close(got[k], want[k])]
+        assert not bad, (ref, bad[:3])
 
 
 # ===== place_footprints_grid =============================================== #

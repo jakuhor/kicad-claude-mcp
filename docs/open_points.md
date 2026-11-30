@@ -114,11 +114,16 @@ Field report 2026-11-21: pre-layout review of `czechonetwo/MADI_coax_cat5`
 ## OP-52 — More vendors for `fetch_cap_curves`
 
 Murata, Samsung and KEMET are done (README, `fetch_cap_curves`). Still
-open: Taiyo Yuden (TY-COMPAS `graphRest`, parameters not mapped yet),
-Kyocera AVX SpiCAT, Würth REDEXPERT, Yageo, Vishay. TDK blocks automated
-clients, so its curves come from the datasheet, or from an import of a CSV
-the user downloads. Fetch over plain HTTP, no browser automation
-*(decided, 2026-11-21)*. Endpoints and design:
+open:
+- a Kyocera AVX fetcher: SpiCAT has a plain JSON REST API, mapped in the
+  plan;
+- Taiyo Yuden: the TY-COMPAS `graphRest` parameters are not mapped yet;
+- an import for a TDK CSV the user downloads (TDK blocks automated
+  clients).
+
+Würth (bot challenge), Yageo (curves only as images in a per-MPN spec
+sheet PDF) and Vishay (no curve tool) go through datasheet extraction.
+Fetch over plain HTTP, no browser automation *(decided, 2026-11-21)*. Endpoints and design:
 [docs/plans/op-52.md](plans/op-52.md).
 
 ---

@@ -79,7 +79,7 @@ def _ensure_python() -> Path:
     if p is None:
         raise KicadPythonError(
             "couldn't find KiCAD's bundled Python (no `pcbnew` available). "
-            "Set KICAD_PYTHON in .env to override."
+            "Set KICAD_PYTHON (plugin option \"KiCad Python\", or .env) to override."
         )
     return p
 

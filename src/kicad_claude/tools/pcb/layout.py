@@ -201,7 +201,7 @@ def register(mcp) -> None:
         rotation: float | None = None,
         layer: str | None = None,
     ) -> dict:
-        """Reposition (and optionally rotate / flip layer of) a placed footprint."""
+        """Move, rotate or flip (`layer`, as KiCAD's Flip) a placed footprint."""
         tree, path = _load_active_pcb()
         ed.move_footprint(tree, reference, x_mm, y_mm, rotation=rotation, layer=layer)
         backup = _save_with_backup(tree, path)

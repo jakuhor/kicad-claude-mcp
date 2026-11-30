@@ -298,6 +298,42 @@ def collect_pin_numbers(symbol_def_node: list) -> list[str]:
     return pins
 
 
+def _sub_unit(sub_symbol: list) -> int | None:
+    """Unit number in a lib sub-symbol name, `NAME_<unit>_<style>`."""
+    m = re.search(r"_(\d+)_(\d+)$", str(sub_symbol[1])) if len(sub_symbol) > 1 else None
+    return int(m.group(1)) if m else None
+
+
+def unit_count(symbol_def_node: list) -> int:
+    """How many units a lib symbol has (1 for a single-unit part)."""
+    return max((_sub_unit(c) or 0 for c in find_children(symbol_def_node, "symbol")),
+               default=1) or 1
+
+
+def unit_pin_numbers(symbol_def_node: list, unit: int) -> list[str]:
+    """Pin numbers a placed `unit` carries: its own and unit 0's (common to
+    all units). KiCAD writes only these on a unit's placement."""
+    out: list[str] = []
+    for pin, parent in _iter_pins(symbol_def_node):
+        u = _sub_unit(parent) if parent is not None else None
+        number = find_child(pin, "number")
+        if (u is None or u in (0, unit)) and number and len(number) > 1:
+            out.append(str(number[1]))
+    return out
+
+
+def symbols_by_reference(tree: list, reference: str) -> list[list]:
+    """Every placed unit of `reference` on this sheet (one node per unit)."""
+    wanted = normalize_name(reference)
+    return [s for s in iter_instance_symbols(tree)
+            if normalize_name(get_symbol_property(s, "Reference") or "") == wanted]
+
+
+def symbol_unit(symbol_node: list) -> int:
+    u = find_child(symbol_node, "unit")
+    return int(u[1]) if u and len(u) > 1 else 1
+
+
 # Fields KiCAD positions on placement. The rest are metadata and stay hidden
 # at the origin, which is where KiCAD puts them too.
 AUTOPLACED_FIELDS = ("Reference", "Value")
@@ -366,6 +402,7 @@ def build_symbol_instance(
     datasheet: str = "~",
     description: str = "",
     field_offsets: dict[str, dict] | None = None,
+    unit: int = 1,
 ) -> list:
     """Construct a new (symbol ...) instance node ready to inject into the schematic.
 
@@ -428,7 +465,7 @@ def build_symbol_instance(
                 sym("path"),
                 instance_path,
                 [sym("reference"), reference],
-                [sym("unit"), 1],
+                [sym("unit"), unit],
             ],
         ],
     ]
@@ -437,7 +474,7 @@ def build_symbol_instance(
         sym("symbol"),
         [sym("lib_id"), qualified_lib_id],
         [sym("at"), x_k, y_k, rotation_deg],
-        [sym("unit"), 1],
+        [sym("unit"), unit],
         [sym("exclude_from_sim"), sym("no")],
         [sym("in_bom"), sym("yes")],
         [sym("on_board"), sym("yes")],
@@ -473,6 +510,7 @@ def add_symbol(
     footprint: str = "",
     datasheet: str = "~",
     description: str = "",
+    unit: int = 1,
 ) -> list:
     """Inject a symbol into the schematic. Returns the new (symbol ...) node.
 
@@ -482,19 +520,44 @@ def add_symbol(
 
     Unannotated references (ending in `?`, e.g. `R?`) are explicitly allowed
     to repeat — they're meant to be resolved later by `annotate_schematic`.
+
+    `unit` places that unit of a multi-unit part. A reference already on the
+    sheet is accepted only for another unit of the same part: the new unit
+    takes Value, Footprint, Datasheet, Description and the user fields from
+    the placed one, since KiCAD's ERC wants them equal across units.
     """
-    if not reference.endswith("?") and find_symbol_by_reference(tree, reference) is not None:
-        raise ValueError(f"reference {reference!r} already exists")
+    lib_entry_def = make_lib_symbol_entry(sym_def_node, qualified_lib_id)
+    units = unit_count(lib_entry_def)
+    if not 1 <= unit <= units:
+        raise ValueError(f"{qualified_lib_id} has {units} unit(s); unit {unit} does not exist")
+    placed = [] if reference.endswith("?") else symbols_by_reference(tree, reference)
+    if placed:
+        first = placed[0]
+        if find_child(first, "lib_id")[1] != qualified_lib_id:
+            raise ValueError(f"reference {reference!r} already exists "
+                             f"(as {find_child(first, 'lib_id')[1]})")
+        if unit in {symbol_unit(s) for s in placed}:
+            raise ValueError(f"reference {reference!r} unit {unit} already exists")
+        shared = get_symbol_property(first, "Value") or ""
+        if value != shared:
+            raise ValueError(f"the units of {reference} share one Value ({shared!r}), "
+                             f"got {value!r}")
+        placed_fp = get_symbol_property(first, "Footprint") or ""
+        if footprint and placed_fp and footprint != placed_fp:
+            raise ValueError(f"the units of {reference} share one Footprint "
+                             f"({placed_fp!r}), got {footprint!r}")
+        footprint = placed_fp or footprint
+        datasheet = get_symbol_property(first, "Datasheet") or datasheet
+        description = get_symbol_property(first, "Description") or description
 
     rot = normalize_rotation(rotation)
     if instance_path is None:
         instance_path = f"/{_schematic_uuid(tree)}"
 
     # Inject the lib symbol definition (idempotent on qualified id).
-    lib_entry_def = make_lib_symbol_entry(sym_def_node, qualified_lib_id)
     inject_lib_symbol(tree, lib_entry_def)
 
-    pins = collect_pin_numbers(lib_entry_def)
+    pins = unit_pin_numbers(lib_entry_def, unit)
     instance = build_symbol_instance(
         field_offsets=library_field_offsets(lib_entry_def),
         qualified_lib_id=qualified_lib_id,
@@ -509,7 +572,14 @@ def add_symbol(
         footprint=footprint,
         datasheet=datasheet,
         description=description,
+        unit=unit,
     )
+    if placed:
+        base = {"Reference", "Value", "Footprint", "Datasheet", "Description"}
+        for prop in find_children(placed[0], "property"):
+            name = str(prop[property_name_index(prop)])
+            if name not in base and len(prop) > property_name_index(prop) + 1:
+                add_symbol_property(instance, name, str(prop[property_name_index(prop) + 1]))
     tree.append(instance)
     return instance
 
@@ -2033,7 +2103,68 @@ def replace_symbol(
     pin_map: dict[str, str] | None = None,
     value: str | None = None,
 ) -> dict:
-    """Swap a placed symbol's library part, keeping what identifies it.
+    """Swap the library part of every placed unit of `reference` on this sheet.
+
+    Each unit is swapped by `_replace_symbol_unit`, keeping its unit number;
+    `pin_map` entries apply to the unit that has the old pin. The per-pin
+    lists carry a `unit` key when the part has more than one unit placed, and
+    `units_replaced` names the units. A failure leaves the tree as it was.
+    """
+    from kicad_claude.adapters import sch_netlist
+
+    nodes = symbols_by_reference(tree, reference)
+    if not nodes:
+        raise KeyError(f"no symbol with reference {reference!r}")
+    old_pins = {u: {p["number"] for p in sch_netlist.pins_of_instance(tree, n)}
+                for u, n in ((symbol_unit(n), n) for n in nodes)}
+    unknown = sorted(set(pin_map or {}) - set().union(*old_pins.values()))
+    if unknown:
+        old_lib_id = find_child(nodes[0], "lib_id")[1]
+        raise KeyError(f"pin_map names pins {unknown} that {old_lib_id!r} does not have")
+    units = unit_count(make_lib_symbol_entry(sym_def_node, qualified_lib_id))
+    too_high = sorted(u for u in old_pins if u > units)
+    if too_high:
+        raise ValueError(f"{qualified_lib_id} has {units} unit(s); "
+                         f"{reference} has unit(s) {too_high} placed")
+
+    snapshot = copy.deepcopy(tree)
+    results = []
+    try:
+        for node in nodes:
+            sub = None if pin_map is None else {
+                o: n for o, n in pin_map.items() if o in old_pins[symbol_unit(node)]}
+            results.append(_replace_symbol_unit(
+                tree, node, reference, qualified_lib_id=qualified_lib_id,
+                sym_def_node=sym_def_node, pin_map=sub, value=value))
+    except Exception:
+        tree[:] = snapshot
+        raise
+    if len(results) == 1:
+        return results[0]
+    out = dict(results[-1])  # cache notes and footprint warning: the last unit's
+    out["from_lib_id"] = results[0]["from_lib_id"]
+    out["units_replaced"] = [symbol_unit(n) for n in nodes]
+    for key in ("reconnected", "left_dangling"):
+        out[key] = [{**e, "unit": symbol_unit(n)} for n, r in zip(nodes, results)
+                    for e in r[key]]
+    out["new_pins_unconnected"] = sorted({p for r in results for p in r["new_pins_unconnected"]})
+    diagonal = [w for r in results for w in r.get("diagonal_wires", [])]
+    if diagonal:
+        out["diagonal_wires"] = diagonal
+    return out
+
+
+def _replace_symbol_unit(
+    tree: list,
+    node: list,
+    reference: str,
+    *,
+    qualified_lib_id: str,
+    sym_def_node: list,
+    pin_map: dict[str, str] | None = None,
+    value: str | None = None,
+) -> dict:
+    """Swap one placed unit's library part, keeping what identifies it.
 
     The placement node is edited in place: only `lib_id`, the pin entries,
     Datasheet and Description (taken from the new part) change, plus Value
@@ -2054,10 +2185,6 @@ def replace_symbol(
     only the first mapping (pin-number order) moves what was there.
     """
     from kicad_claude.adapters import sch_netlist
-
-    node = find_symbol_by_reference(tree, reference)
-    if node is None:
-        raise KeyError(f"no symbol with reference {reference!r}")
 
     lib_id_node = find_child(node, "lib_id")
     old_lib_id = lib_id_node[1] if lib_id_node and len(lib_id_node) > 1 else ""
@@ -2083,7 +2210,7 @@ def replace_symbol(
             lib_entry_def = find_lib_symbol_def(tree, qualified_lib_id)
     else:
         inject_lib_symbol(tree, lib_entry_def)
-    new_pin_numbers = collect_pin_numbers(lib_entry_def)
+    new_pin_numbers = unit_pin_numbers(lib_entry_def, symbol_unit(node))
 
     lib_id_node[1] = qualified_lib_id
     if old_lib_name is not None:

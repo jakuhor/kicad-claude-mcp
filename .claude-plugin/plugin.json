@@ -1,6 +1,6 @@
 {
   "name": "kicad-claude",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "MCP server that reads, edits and reviews KiCad 10 schematics and boards, with live part sourcing.",
   "license": "MIT",
   "userConfig": {
@@ -45,6 +45,13 @@
       "description": "DigiKey OAuth2 client secret, paired with the DigiKey client ID.",
       "sensitive": true,
       "default": ""
+    },
+    "kicad_python": {
+      "type": "string",
+      "title": "KiCad Python",
+      "description": "Full path to KiCad's bundled Python (the one with pcbnew), e.g. C:/Program Files/KiCad/10.0/bin/python.exe. Leave empty to find it in the default install folder.",
+      "sensitive": false,
+      "default": ""
     }
   },
   "mcpServers": {
@@ -57,7 +64,8 @@
         "TME_APP_SECRET": "${user_config.tme_app_secret}",
         "FARNELL_API_KEY": "${user_config.farnell_api_key}",
         "DIGIKEY_CLIENT_ID": "${user_config.digikey_client_id}",
-        "DIGIKEY_CLIENT_SECRET": "${user_config.digikey_client_secret}"
+        "DIGIKEY_CLIENT_SECRET": "${user_config.digikey_client_secret}",
+        "KICAD_PYTHON": "${user_config.kicad_python}"
       }
     }
   }

@@ -2227,3 +2227,118 @@ def test_set_symbol_flags_sets_several_and_needs_one(blank_project, tmp_path, mo
     assert flags["dnp"] is True and flags["on_board"] is False and flags["in_bom"] is True
     with pytest.raises(ValueError, match="at least one flag"):
         _call(mcp, "set_symbol_flags", reference="R1")
+
+
+# --------------------------------------------------------------------------- #
+# OP-59 — multi-unit parts: place every unit, swap every unit
+# --------------------------------------------------------------------------- #
+
+_FONT = "(effects (font (size 1.27 1.27)))"
+
+
+def _pin(kind, x, angle, name, number):
+    return (f'(pin {kind} line (at {x} 0 {angle}) (length 2.54) '
+            f'(name "{name}" {_FONT}) (number "{number}" {_FONT}))')
+
+
+def _dual(name):
+    """A two-unit part: unit A pins 1/2, unit B pins 3/4, pin 8 common."""
+    props = "".join(
+        f'(property "{k}" "{v}" (at 0 0 0) {_FONT})'
+        for k, v in (("Reference", "U"), ("Value", name), ("Footprint", ""),
+                     ("Datasheet", ""), ("Description", "")))
+    return (f'(symbol "{name}" (exclude_from_sim no) (in_bom yes) (on_board yes) {props}'
+            f'(symbol "{name}_0_1" (pin power_in line (at 0 7.62 270) (length 2.54) '
+            f'(name "V+" {_FONT}) (number "8" {_FONT})))'
+            f'(symbol "{name}_1_1" {_pin("input", -7.62, 0, "A", 1)} '
+            f'{_pin("output", 7.62, 180, "Y", 2)})'
+            f'(symbol "{name}_2_1" {_pin("input", -7.62, 0, "A", 3)} '
+            f'{_pin("output", 7.62, 180, "Y", 4)}))')
+
+
+def _mcp_with_dual_lib(monkeypatch, tmp_path):
+    from mcp.server.fastmcp import FastMCP
+
+    sym_dir = tmp_path / "duals"
+    sym_dir.mkdir()
+    (sym_dir / "Duals.kicad_sym").write_text(
+        '(kicad_symbol_lib (version 20251024) (generator "kicad_symbol_editor") '
+        f'(generator_version "10.0") {_dual("DualA")} {_dual("DualB")})', "utf-8")
+    idx = kicad_libs.build_index(symbol_dirs=[sym_dir], footprint_dirs=[])
+    monkeypatch.setattr(lib_tools, "load_cache", lambda: idx)
+    monkeypatch.setattr(lib_tools, "_index", None)
+    mcp = FastMCP("test")
+    sch_tools.register(mcp)
+    lib_tools.register(mcp)
+    return mcp
+
+
+class TestMultiUnit:
+    def test_another_unit_of_a_placed_part_can_be_added(
+        self, blank_project, tmp_path, monkeypatch
+    ):
+        mcp = _mcp_with_dual_lib(monkeypatch, tmp_path)
+        _call(mcp, "add_symbol", lib_id="Duals:DualA", reference="U9", value="DualA",
+              x_mm=50.8, y_mm=50.8, footprint="Package_SO:SOIC-8", fields={"MPN": "X1"})
+        res = _call(mcp, "add_symbol", lib_id="Duals:DualA", reference="U9",
+                    value="DualA", x_mm=101.6, y_mm=50.8, unit=2)
+        assert (res["unit"], res["unit_count"]) == (2, 2)
+
+        tree = sch_io.parse_file(blank_project["sch"])
+        units = ed.symbols_by_reference(tree, "U9")
+        assert [ed.symbol_unit(u) for u in units] == [1, 2]
+        b = units[1]
+        assert [p[1] for p in sch_io.find_children(b, "pin")] == ["8", "3", "4"]
+        assert ed.get_symbol_property(b, "Footprint") == "Package_SO:SOIC-8"
+        assert ed.get_symbol_property(b, "MPN") == "X1"
+        inst_unit = sch_io.find_child(sch_io.find_child(sch_io.find_child(
+            sch_io.find_child(b, "instances"), "project"), "path"), "unit")
+        assert inst_unit[1] == 2
+
+    def test_a_duplicate_or_impossible_unit_is_refused(
+        self, blank_project, tmp_path, monkeypatch
+    ):
+        mcp = _mcp_with_dual_lib(monkeypatch, tmp_path)
+        _call(mcp, "add_symbol", lib_id="Duals:DualA", reference="U9", value="DualA",
+              x_mm=50.8, y_mm=50.8)
+        with pytest.raises(ValueError, match="unit 1 already exists"):
+            _call(mcp, "add_symbol", lib_id="Duals:DualA", reference="U9",
+                  value="DualA", x_mm=101.6, y_mm=50.8)
+        with pytest.raises(ValueError, match="unit 3 does not exist"):
+            _call(mcp, "add_symbol", lib_id="Duals:DualA", reference="U9",
+                  value="DualA", x_mm=101.6, y_mm=50.8, unit=3)
+        with pytest.raises(ValueError, match="already exists"):
+            _call(mcp, "add_symbol", lib_id="Duals:DualB", reference="U9",
+                  value="DualA", x_mm=101.6, y_mm=50.8, unit=2)
+        with pytest.raises(ValueError, match="share one Value"):
+            _call(mcp, "add_symbol", lib_id="Duals:DualA", reference="U9",
+                  value="other", x_mm=101.6, y_mm=50.8, unit=2)
+
+    def test_replace_symbol_swaps_every_unit(self, blank_project, tmp_path, monkeypatch):
+        mcp = _mcp_with_dual_lib(monkeypatch, tmp_path)
+        for unit, x in ((1, 50.8), (2, 101.6)):
+            _call(mcp, "add_symbol", lib_id="Duals:DualA", reference="U9",
+                  value="DualA", x_mm=x, y_mm=50.8, unit=unit)
+        res = _call(mcp, "replace_symbol", reference="U9", lib_id="Duals:DualB",
+                    pin_map={"1": "1", "2": "2", "3": "3", "4": "4", "8": "8"})
+        assert res["units_replaced"] == [1, 2]
+        assert {e["unit"] for e in res["reconnected"]} == {1, 2}
+
+        tree = sch_io.parse_file(blank_project["sch"])
+        units = ed.symbols_by_reference(tree, "U9")
+        assert [sch_io.find_child(u, "lib_id")[1] for u in units] == ["Duals:DualB"] * 2
+        assert [ed.symbol_unit(u) for u in units] == [1, 2]
+        assert ed.find_lib_symbol_def(tree, "Duals:DualA") is None  # no unit uses it
+
+    def test_an_unknown_pin_in_pin_map_changes_nothing(
+        self, blank_project, tmp_path, monkeypatch
+    ):
+        mcp = _mcp_with_dual_lib(monkeypatch, tmp_path)
+        for unit, x in ((1, 50.8), (2, 101.6)):
+            _call(mcp, "add_symbol", lib_id="Duals:DualA", reference="U9",
+                  value="DualA", x_mm=x, y_mm=50.8, unit=unit)
+        before = blank_project["sch"].read_bytes()
+        with pytest.raises(KeyError, match=r"\['9'\]"):
+            _call(mcp, "replace_symbol", reference="U9", lib_id="Duals:DualB",
+                  pin_map={"9": "1"})
+        assert blank_project["sch"].read_bytes() == before

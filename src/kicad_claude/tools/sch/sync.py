@@ -10,6 +10,7 @@ Tools:
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 from typing import Literal
 
@@ -99,12 +100,11 @@ def register(mcp) -> None:
         scope: Literal["full", "fields"] = "full",
         verbose: bool = False,
     ) -> dict:
-        """Bring the active PCB in line with the schematic. `scope="full"`
-        (default): place missing footprints below the outline
-        (`place_missing`), copy fields (`sync_fields`), delete orphans only
-        with `remove_extra`, assign nets via KiCAD's pcbnew (~20 s at 200
-        parts; `timeout_seconds=0` scales with part count).
-        `scope="fields"`: field copy only, seconds.
+        """Bring the active PCB in line with the schematic. `scope="full"`:
+        add missing footprints (`place_missing`), swap changed ones, copy
+        fields (`sync_fields`), delete orphans only with `remove_extra`,
+        assign nets via pcbnew (`timeout_seconds=0` scales with part count).
+        `scope="fields"`: fields only.
 
         Details:
 
@@ -125,6 +125,13 @@ def register(mcp) -> None:
            afterwards with `move_footprint` or `place_footprints_grid`. Set the
            outline first (`set_board_outline`): without one they land on a
            10 mm grid from (50, 50) mm, where a later outline may cover them.
+        1b. Swap a footprint whose lib_id differs from its symbol's
+           `Footprint`, as KiCAD's "Replace footprints with those specified in
+           the schematic". Kept: uuid,
+           position, rotation, lock, link, Reference / Value / user fields
+           and their layout. Listed in `footprints_swapped`; a part that
+           cannot be swapped (unknown lib_id) is in `swaps_skipped`. A
+           back-side part is swapped and stays on the back.
         2. Copy `Value` and the symbol's other fields (`MPN`, `Manufacturer`,
            …) onto the matching footprint (`sync_fields`). This is what
            `run_drc(schematic_parity=True)` compares, and what an assembly BOM
@@ -134,9 +141,10 @@ def register(mcp) -> None:
            another sheet (new UUID) is re-linked, as KiCAD's "Re-associate
            footprints by reference".
         3. Delete footprints whose symbol is gone (`remove_extra`, off by
-           default). A board also carries footprints no symbol knows about —
-           mounting holes, fiducials, logos — and they would go too, so they
-           are only ever reported as `orphan_footprints` unless this is on.
+           default; otherwise they are reported as `orphan_footprints`).
+           Never deleted or reported: `board_only` and locked footprints (as
+           pcbnew), `MountingHole:` / `Fiducial:` library parts, and
+           footprints with no pad on a net (logos, unconnected holes).
         4. Export the schematic netlist (kicadsexpr, which keeps net names in
            KiCAD's escaped form such as `Net-(U5-NR{slash}SS)`) and use KiCAD's
            Python (`pcbnew`) to add the missing nets and assign every pad's
@@ -146,7 +154,10 @@ def register(mcp) -> None:
            listed in `renames_skipped`, their copper untouched. The board is
            re-saved only if something changed.
            The netlist stays at `fab/<project>-netlist.net`, where the review
-           tools read it.
+           tools read it. The netlist is exported before the board is
+           written; if exporting or applying it fails, the board is restored
+           to its state before the call, so a failure never leaves a
+           half-updated board.
 
         A symbol with no `Footprint` property is reported in `no_footprint`; a
         footprint lib_id the library index does not know is reported in
@@ -189,6 +200,24 @@ def register(mcp) -> None:
                                + ", ".join(missing) + ". Run scope='full' to add them.")
             return out
 
+        # A fixed 90 s cannot cover both a 10-part board and a 200-part one.
+        timeout = float(timeout_seconds) if timeout_seconds else _netlist_timeout(
+            len(components)
+        )
+
+        # 1) Export the netlist as kicadsexpr before touching the board, so a
+        #    failed export leaves it as it was. Not kicadxml: the XML export
+        #    decodes `{slash}` to `/`, and pcbnew then creates a second net whose
+        #    bare `/` reads as a sheet-path separator.
+        netlist_path = proj.path / "fab" / f"{proj.name}-netlist.net"
+        netlist_path.parent.mkdir(parents=True, exist_ok=True)
+        kicad_cli.export_netlist(
+            proj.sch_path, netlist_path, fmt="kicadsexpr", timeout=timeout
+        )
+
+        swaps = sch_sync.swap_changed_footprints(
+            tree, components, pcb_tools._resolve_footprint
+        )
         placement: dict = {"placed": [], "no_footprint": [], "unresolved": []}
         if place_missing:
             placement = sch_sync.place_missing_footprints(
@@ -203,34 +232,27 @@ def register(mcp) -> None:
             orphans = sch_sync.list_orphan_footprints(tree, components)
 
         backup = None
-        if placement["placed"] or fields_changed or (remove_extra and orphans):
+        if (placement["placed"] or swaps["swapped"] or fields_changed
+                or (remove_extra and orphans)):
             backup = safe_write.save_tree(tree=tree, path=pcb_path)
 
-        # A fixed 90 s cannot cover both a 10-part board and a 200-part one.
-        timeout = float(timeout_seconds) if timeout_seconds else _netlist_timeout(
-            len(components)
-        )
-
-        # 1) Export the netlist as kicadsexpr. Not kicadxml: the XML export
-        #    decodes `{slash}` to `/`, and pcbnew then creates a second net whose
-        #    bare `/` reads as a sheet-path separator.
-        netlist_path = proj.path / "fab" / f"{proj.name}-netlist.net"
-        netlist_path.parent.mkdir(parents=True, exist_ok=True)
-        kicad_cli.export_netlist(
-            proj.sch_path, netlist_path, fmt="kicadsexpr", timeout=timeout
-        )
-
-        # 2) Apply via pcbnew Python
+        # 2) Apply via pcbnew Python. A failure puts the board back as it was
+        #    before this call; a timeout keeps the component side (reported).
         try:
             pcb = state.get_active_board_path()
             result, net_backup = safe_write.guard_external(
                 pcb, lambda: kicad_python.apply_netlist(pcb, netlist_path, timeout=timeout))
             result["timed_out"] = False
             backup = backup or net_backup
-        except kicad_python.KicadPythonError as e:
-            if "timed out" not in str(e):
+        except Exception as e:
+            if isinstance(e, kicad_python.KicadPythonError) and "timed out" in str(e):
+                result = _timeout_result(e, timeout, len(components))
+            else:
+                if backup is not None:
+                    shutil.copy2(backup, pcb_path)
+                    logger.warning("netlist step failed; %s restored from %s",
+                                   pcb_path, backup)
                 raise
-            result = _timeout_result(e, timeout, len(components))
 
         # 3) Surface the artifacts and whatever could not be done automatically
         result["scope"] = "full"
@@ -242,6 +264,8 @@ def register(mcp) -> None:
         result["no_footprint"] = placement["no_footprint"]
         result["unresolved"] = placement["unresolved"]
         result["fields_synced"] = fields_changed if verbose else _field_summary(fields_changed)
+        result["footprints_swapped"] = swaps["swapped"]
+        result["swaps_skipped"] = swaps["skipped"]
         result["orphan_footprints"] = orphans
         result["orphans_removed"] = bool(remove_extra and orphans)
         if backup:
@@ -265,6 +289,12 @@ def register(mcp) -> None:
             hints.append(
                 "Footprint library not found for: "
                 + ", ".join(u["reference"] for u in placement["unresolved"])
+            )
+        if swaps["skipped"]:
+            hints.append(
+                "Footprint not swapped for: "
+                + ", ".join(s["reference"] for s in swaps["skipped"])
+                + " (see swaps_skipped)."
             )
         if orphans and not remove_extra:
             hints.append(

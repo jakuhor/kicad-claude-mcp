@@ -245,20 +245,64 @@ def sync_footprint_fields(tree: list, components: dict[str, dict]) -> list[dict]
     return changed
 
 
-def remove_orphan_footprints(tree: list, components: dict[str, dict]) -> list[str]:
-    """Delete every footprint whose reference has no symbol. Returns the refs."""
-    orphans = [
-        ref for ref in ped.all_footprint_references(tree)
-        if ref and ref not in components
-    ]
-    for ref in orphans:
-        ped.remove_footprint(tree, ref)
-    return orphans
+def swap_changed_footprints(tree: list, components: dict[str, dict],
+                            resolve_footprint) -> dict[str, list[dict]]:
+    """Swap every board footprint whose lib_id differs from its symbol's
+    `Footprint`, as KiCAD's "Replace footprints with those specified in the
+    schematic". Returns `swapped` and `skipped` (with the reason); a part that
+    cannot be swapped does not stop the others."""
+    swapped: list[dict] = []
+    skipped: list[dict] = []
+    for fp in list(ped.iter_footprints(tree)):
+        ref = ped.get_footprint_reference(fp)
+        comp = components.get(ref or "")
+        want = comp["footprint"] if comp else ""
+        have = str(fp[1]) if len(fp) > 1 and isinstance(fp[1], str) else ""
+        if not want or want == have:
+            continue
+        entry = {"reference": ref, "from": have, "to": want}
+        try:
+            fp_def = ped.fetch_footprint_def(resolve_footprint(want))
+            ped.swap_footprint(tree, ref, qualified_lib_id=want, fp_def_node=fp_def)
+        except Exception as e:  # noqa: BLE001 — reported per part, not fatal
+            skipped.append({**entry, "error": str(e)})
+            continue
+        swapped.append(entry)
+    return {"swapped": swapped, "skipped": skipped}
+
+
+# Libraries of parts that live on the board only (no symbol): never orphans.
+_BOARD_ONLY_LIBS = ("MountingHole:", "Fiducial:")
+
+
+def _keep_without_symbol(fp: list) -> bool:
+    """A footprint `remove_extra` must not delete although no symbol has it:
+    `board_only` or locked (pcbnew's own rules), a MountingHole / Fiducial
+    library part, or one with no pad on a net (logo, unconnected hole)."""
+    attr = ped.find_child(fp, "attr")
+    if attr and "board_only" in [str(t) for t in attr[1:]]:
+        return True
+    locked = ped.find_child(fp, "locked")
+    if locked is not None and (len(locked) < 2 or str(locked[1]) == "yes"):
+        return True
+    if len(fp) > 1 and str(fp[1]).startswith(_BOARD_ONLY_LIBS):
+        return True
+    return not any(ped.net_of(pad, tree=None) for pad in ped.find_children(fp, "pad"))
 
 
 def list_orphan_footprints(tree: list, components: dict[str, dict]) -> list[str]:
-    """Footprints on the board that no schematic symbol accounts for."""
+    """Footprints on the board that no schematic symbol accounts for, except
+    the ones `_keep_without_symbol` protects."""
     return [
-        ref for ref in ped.all_footprint_references(tree)
-        if ref and ref not in components
+        ref for fp in ped.iter_footprints(tree)
+        if (ref := ped.get_footprint_reference(fp)) and ref not in components
+        and not _keep_without_symbol(fp)
     ]
+
+
+def remove_orphan_footprints(tree: list, components: dict[str, dict]) -> list[str]:
+    """Delete the footprints `list_orphan_footprints` names. Returns the refs."""
+    orphans = list_orphan_footprints(tree, components)
+    for ref in orphans:
+        ped.remove_footprint(tree, ref)
+    return orphans
