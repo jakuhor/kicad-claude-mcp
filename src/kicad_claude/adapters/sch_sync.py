@@ -35,6 +35,12 @@ logger = logging.getLogger("kicad-claude.adapters.sch_sync")
 # separately; `Footprint` is the identity of the footprint itself.
 _SKIP_FIELDS = {"Reference", "Value", "Footprint", "ki_description", "ki_keywords"}
 
+# First board format with a footprint `exclude_from_sim` attr (KiCAD 11
+# development, pcb_io_kicad_sexpr.h: "Exclude-from-simulation footprint
+# attribute"). KiCAD 10.0 writes 20260206, has no such token, and refuses to
+# load a board whose footprint carries it.
+FP_EXCLUDE_FROM_SIM_VERSION = 20260828
+
 
 def collect_schematic_components(sch_paths: list[Path]) -> dict[str, dict]:
     """Every real symbol of the hierarchy, by reference.
@@ -134,9 +140,11 @@ def _flag(symbol: list, name: str, default: bool) -> bool:
 
 
 def _symbol_attrs(symbol: list) -> dict[str, bool]:
-    """The footprint flags KiCAD's update derives from the symbol, and DRC's
-    schematic parity compares: `in_bom no` -> `exclude_from_bom`, `dnp yes`
-    -> `dnp`, `exclude_from_sim yes` -> `exclude_from_sim`."""
+    """The footprint flags KiCAD's update derives from the symbol: `in_bom no`
+    -> `exclude_from_bom`, `dnp yes` -> `dnp` (both compared by DRC's schematic
+    parity), and `exclude_from_sim yes` -> `exclude_from_sim`, which only
+    boards of format `FP_EXCLUDE_FROM_SIM_VERSION` or later can carry (see
+    `sync_footprint_fields`)."""
     return {
         "exclude_from_bom": not _flag(symbol, "in_bom", True),
         "dnp": _flag(symbol, "dnp", False),
@@ -223,7 +231,13 @@ def sync_footprint_fields(tree: list, components: dict[str, dict]) -> list[dict]
     Without this, `kicad-cli pcb drc --schematic-parity` reports one
     `footprint_symbol_field_mismatch` per field per part, and an assembly BOM
     taken from the board has no part numbers on it.
+
+    The simulation flag goes onto the footprint only on a board format that
+    has it (`FP_EXCLUDE_FROM_SIM_VERSION`, KiCAD 11). On an older board it is
+    cleared instead: KiCAD 10 cannot load a board with that attr, so one that
+    an earlier sync wrote is removed again (reported as `attr:exclude_from_sim`).
     """
+    sim_attr = _board_format_version(tree) >= FP_EXCLUDE_FROM_SIM_VERSION
     changed: list[dict] = []
     for fp in ped.iter_footprints(tree):
         ref = ped.get_footprint_reference(fp)
@@ -237,12 +251,24 @@ def sync_footprint_fields(tree: list, components: dict[str, dict]) -> list[dict]
             if ped.set_footprint_property(fp, name, value):
                 fields.append(name)
         if comp.get("attrs"):
-            fields += [f"attr:{a}" for a in ped.set_footprint_attr_flags(fp, comp["attrs"])]
+            attrs = comp["attrs"]
+            if not sim_attr:
+                attrs = {**attrs, "exclude_from_sim": False}
+            fields += [f"attr:{a}" for a in ped.set_footprint_attr_flags(fp, attrs)]
         if comp.get("link") and ped.set_footprint_link(fp, comp["link"]):
             fields.append("link")
         if fields:
             changed.append({"reference": ref, "fields": fields})
     return changed
+
+
+def _board_format_version(tree: list) -> int:
+    """The board's `(version N)`, the format KiCAD wrote; 0 when missing."""
+    node = sch_io.find_child(tree, "version")
+    try:
+        return int(node[1]) if node is not None and len(node) > 1 else 0
+    except (TypeError, ValueError):
+        return 0
 
 
 def swap_changed_footprints(tree: list, components: dict[str, dict],

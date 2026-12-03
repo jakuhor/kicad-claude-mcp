@@ -441,6 +441,52 @@ def test_net_rename_carries_routed_copper(tmp_path: Path):
     state.clear_active()
 
 
+@pytest.mark.slow
+def test_sim_excluded_symbol_leaves_a_board_kicad_10_loads(tmp_path: Path):
+    """A symbol with `exclude_from_sim yes` gave its footprint an
+    `exclude_from_sim` attr, a token KiCAD 10 does not know: pcbnew's LoadBoard
+    returned None, so the full update failed and was rolled back, and
+    `scope="fields"` (no pcbnew step) saved a board KiCAD could not open."""
+    from kicad_claude.utils.kicad_paths import find_kicad_cli
+    if find_kicad_cli() is None:
+        pytest.skip("kicad-cli not available")
+    cached = kicad_libs.load_cache()
+    if cached is None:
+        pytest.skip("library index not built")
+    state.clear_active()
+    lib_tools._index = cached
+    files = write_blank_project(tmp_path / "sim", "sim")
+    state.set_active(tmp_path / "sim", "sim")
+
+    from mcp.server.fastmcp import FastMCP
+    from kicad_claude.adapters import kicad_cli
+    from kicad_claude.tools.pcb import layout as pcb
+    from kicad_claude.tools.sch import schematic as schematic
+    from kicad_claude.tools.sch import sync as sync
+    mcp = FastMCP("t")
+    for mod in (pcb, schematic, sync):
+        mod.register(mcp)
+
+    def call(_tool, **kw):
+        return mcp._tool_manager.get_tool(_tool).fn(**kw)
+
+    call("add_symbol", lib_id="Device:R", reference="R1", value="10k", x_mm=100, y_mm=100)
+    call("set_symbol_property", reference="R1", name="Footprint",
+         value="Resistor_SMD:R_0603_1608Metric", create=True)
+    call("set_symbol_flags", reference="R1", exclude_from_sim=True)
+    call("set_board_outline", width_mm=40, height_mm=30)
+
+    call("update_pcb_from_schematic", scope="fields")   # no footprint yet
+    upd = call("update_pcb_from_schematic")
+    assert upd["matched_footprints"] == 1
+    call("update_pcb_from_schematic", scope="fields")
+    assert "exclude_from_sim" not in files["pcb"].read_text(encoding="utf-8")
+    drc = kicad_cli.run_drc(files["pcb"], output_json=tmp_path / "drc.json",
+                            schematic_parity=True)
+    assert drc["schematic_parity_count"] == 0
+    state.clear_active()
+
+
 # ===== Component sync: place, copy fields, delete ========================= #
 
 
@@ -619,8 +665,8 @@ class TestComponentSync:
         assert link(r1, "sheetfile") == "child.kicad_sch"
 
     def test_bom_dnp_and_board_flags_follow_the_symbol(self, project):
-        """OP-21: KiCAD's update copies in_bom / dnp / exclude_from_sim onto the
-        footprint `attr` (DRC parity compares them) and skips on_board=no."""
+        """OP-21: KiCAD's update copies in_bom / dnp onto the footprint `attr`
+        (DRC parity compares them) and skips on_board=no."""
         from kicad_claude.adapters import pcb_editor as ped
         from kicad_claude.tools.pcb import layout as pcb_tools
         from kicad_claude.adapters import sch_sync as sc
@@ -643,6 +689,42 @@ class TestComponentSync:
             "smd", "exclude_from_bom", "dnp"]
         assert "attr:dnp" in changed[0]["fields"]
         assert sc.sync_footprint_fields(tree, components) == []
+
+    def test_sim_flag_reaches_the_footprint_only_where_the_format_has_it(self, project):
+        """A footprint `exclude_from_sim` attr arrived in board format 20260828
+        (KiCAD 11). KiCAD 10 (20260206) has no such token and refuses to load a
+        board that carries one, so on a KiCAD 10 board the sync must clear it,
+        never set it; a board an earlier sync broke gets repaired."""
+        from kicad_claude.adapters import pcb_editor as ped
+        from kicad_claude.tools.pcb import layout as pcb_tools
+        from kicad_claude.adapters import sch_sync as sc
+
+        mcp = self._mcp()
+        self._build_schematic(mcp)
+        mcp._tool_manager.get_tool("set_symbol_flags").fn(
+            reference="R1", exclude_from_sim=True)
+        tree = sch_io.parse_file(project / "s.kicad_pcb")
+        assert sch_io.find_child(tree, "version")[1] == 20260206
+        components = sc.collect_schematic_components([project / "s.kicad_sch"])
+        sc.place_missing_footprints(tree, components, pcb_tools._resolve_footprint)
+        r1 = ped.find_footprint_by_reference(tree, "R1")
+
+        def attrs():
+            node = sch_io.find_child(r1, "attr")
+            return [str(t) for t in node[1:]] if node else []
+
+        sc.sync_footprint_fields(tree, components)
+        assert "exclude_from_sim" not in attrs()
+
+        ped.set_footprint_attr_flags(r1, {"exclude_from_sim": True})
+        changed = sc.sync_footprint_fields(tree, components)
+        assert "attr:exclude_from_sim" in changed[0]["fields"]
+        assert "exclude_from_sim" not in attrs()
+
+        sch_io.find_child(tree, "version")[1] = sc.FP_EXCLUDE_FROM_SIM_VERSION
+        changed = sc.sync_footprint_fields(tree, components)
+        assert "attr:exclude_from_sim" in changed[0]["fields"]
+        assert "exclude_from_sim" in attrs()
 
     def test_orphans_are_listed_and_only_removed_on_request(self, project):
         from kicad_claude.adapters import pcb_editor as ped
