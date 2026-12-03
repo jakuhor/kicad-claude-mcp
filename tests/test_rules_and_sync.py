@@ -487,6 +487,45 @@ def test_sim_excluded_symbol_leaves_a_board_kicad_10_loads(tmp_path: Path):
     state.clear_active()
 
 
+@pytest.mark.slow
+def test_empty_value_passes_kicad_schematic_parity(tmp_path: Path):
+    """A symbol with an empty Value got a footprint Value of "", which KiCAD's
+    parity check (against the netlist's `~`) reported as a mismatch."""
+    from kicad_claude.utils.kicad_paths import find_kicad_cli
+    if find_kicad_cli() is None:
+        pytest.skip("kicad-cli not available")
+    cached = kicad_libs.load_cache()
+    if cached is None:
+        pytest.skip("library index not built")
+    state.clear_active()
+    lib_tools._index = cached
+    files = write_blank_project(tmp_path / "val", "val")
+    state.set_active(tmp_path / "val", "val")
+
+    from mcp.server.fastmcp import FastMCP
+    from kicad_claude.adapters import kicad_cli
+    from kicad_claude.tools.pcb import layout as pcb
+    from kicad_claude.tools.sch import schematic as schematic
+    from kicad_claude.tools.sch import sync as sync
+    mcp = FastMCP("t")
+    for mod in (pcb, schematic, sync):
+        mod.register(mcp)
+
+    def call(_tool, **kw):
+        return mcp._tool_manager.get_tool(_tool).fn(**kw)
+
+    call("add_symbol", lib_id="Device:R", reference="R1", value="10k", x_mm=100, y_mm=100)
+    call("set_symbol_property", reference="R1", name="Footprint",
+         value="Resistor_SMD:R_0603_1608Metric", create=True)
+    call("set_symbol_property", reference="R1", name="Value", value="")
+    call("set_board_outline", width_mm=40, height_mm=30)
+    assert call("update_pcb_from_schematic")["matched_footprints"] == 1
+    drc = kicad_cli.run_drc(files["pcb"], output_json=tmp_path / "drc.json",
+                            schematic_parity=True)
+    assert drc["schematic_parity_count"] == 0
+    state.clear_active()
+
+
 # ===== Component sync: place, copy fields, delete ========================= #
 
 
@@ -725,6 +764,30 @@ class TestComponentSync:
         changed = sc.sync_footprint_fields(tree, components)
         assert "attr:exclude_from_sim" in changed[0]["fields"]
         assert "exclude_from_sim" in attrs()
+
+    def test_empty_value_is_spelled_as_kicad_netlist_spells_it(self, project):
+        """KiCAD's netlist writes an empty symbol Value as `~`, its update puts
+        that on the footprint and DRC's schematic parity compares the two: a
+        footprint Value of "" was reported as `footprint_symbol_mismatch`."""
+        from kicad_claude.adapters import pcb_editor as ped
+        from kicad_claude.tools.pcb import layout as pcb_tools
+        from kicad_claude.adapters import sch_sync as sc
+
+        mcp = self._mcp()
+        self._build_schematic(mcp)
+        mcp._tool_manager.get_tool("set_symbol_property").fn(
+            reference="C1", name="Value", value="")
+        components = sc.collect_schematic_components([project / "s.kicad_sch"])
+        assert components["C1"]["value"] == "~"
+        tree = sch_io.parse_file(project / "s.kicad_pcb")
+        sc.place_missing_footprints(tree, components, pcb_tools._resolve_footprint)
+        c1 = ped.find_footprint_by_reference(tree, "C1")
+        assert ped._footprint_property(c1, "Value") == "~"
+        sc.sync_footprint_fields(tree, components)
+        ped.set_footprint_property(c1, "Value", "")   # as an earlier sync wrote it
+        changed = sc.sync_footprint_fields(tree, components)
+        assert changed == [{"reference": "C1", "fields": ["Value"]}]
+        assert ped._footprint_property(c1, "Value") == "~"
 
     def test_orphans_are_listed_and_only_removed_on_request(self, project):
         from kicad_claude.adapters import pcb_editor as ped

@@ -70,7 +70,10 @@ def collect_schematic_components(sch_paths: list[Path]) -> dict[str, dict]:
                 props[name] = str(prop[i + 1])
             out[ref] = {
                 "reference": ref,
-                "value": sed.get_symbol_property(symbol, "Value") or "",
+                # KiCAD's netlist spells an empty Value `~`; its update writes
+                # that onto the footprint and DRC's schematic parity compares
+                # against it, so "" would read as a mismatch.
+                "value": sed.get_symbol_property(symbol, "Value") or "~",
                 "footprint": sed.get_symbol_property(symbol, "Footprint") or "",
                 "properties": props,
                 "attrs": _symbol_attrs(symbol),
