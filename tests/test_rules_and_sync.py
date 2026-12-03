@@ -481,6 +481,24 @@ def test_sim_excluded_symbol_leaves_a_board_kicad_10_loads(tmp_path: Path):
     assert upd["matched_footprints"] == 1
     call("update_pcb_from_schematic", scope="fields")
     assert "exclude_from_sim" not in files["pcb"].read_text(encoding="utf-8")
+
+    # A board an earlier sync broke is repaired without the field sync, and on
+    # a footprint whose symbol is gone.
+    from kicad_claude.adapters import pcb_editor as ped
+    good = files["pcb"].read_bytes()
+    for ref, kw in (("R1", {"sync_fields": False}), ("R99", {}),
+                    ("R99", {"scope": "fields"})):
+        tree = sch_io.parse_file(files["pcb"])
+        fp = ped.find_footprint_by_reference(tree, "R1")
+        ped.set_footprint_attr_flags(fp, {"exclude_from_sim": True})
+        ped.set_footprint_property(fp, "Reference", ref)
+        sch_io.write_file(files["pcb"], tree)
+        res = call("update_pcb_from_schematic", **kw)
+        assert res["fields_synced"]["fields"]["attr:exclude_from_sim"] == 1
+        assert "exclude_from_sim" not in files["pcb"].read_text(encoding="utf-8")
+        kicad_cli.run_drc(files["pcb"], output_json=tmp_path / "drc.json")
+        files["pcb"].write_bytes(good)
+
     drc = kicad_cli.run_drc(files["pcb"], output_json=tmp_path / "drc.json",
                             schematic_parity=True)
     assert drc["schematic_parity_count"] == 0
@@ -760,9 +778,15 @@ class TestComponentSync:
         assert "attr:exclude_from_sim" in changed[0]["fields"]
         assert "exclude_from_sim" not in attrs()
 
+        ped.set_footprint_attr_flags(r1, {"exclude_from_sim": True})
+        assert sc.clear_unsupported_sim_attr(tree) == [
+            {"reference": "R1", "fields": ["attr:exclude_from_sim"]}]
+        assert "exclude_from_sim" not in attrs()
+
         sch_io.find_child(tree, "version")[1] = sc.FP_EXCLUDE_FROM_SIM_VERSION
         changed = sc.sync_footprint_fields(tree, components)
         assert "attr:exclude_from_sim" in changed[0]["fields"]
+        assert sc.clear_unsupported_sim_attr(tree) == []
         assert "exclude_from_sim" in attrs()
 
     def test_empty_value_is_spelled_as_kicad_netlist_spells_it(self, project):

@@ -185,6 +185,7 @@ def register(mcp) -> None:
 
         if scope == "fields":
             fields_changed = sch_sync.sync_footprint_fields(tree, components)
+            fields_changed += sch_sync.clear_unsupported_sim_attr(tree)
             backup = safe_write.save_tree(tree=tree, path=pcb_path) if fields_changed else None
             on_board = set(pcb_editor.all_footprint_references(tree))
             missing = sorted(ref for ref in components if ref not in on_board)
@@ -226,6 +227,8 @@ def register(mcp) -> None:
         fields_changed: list = []
         if sync_fields:
             fields_changed = sch_sync.sync_footprint_fields(tree, components)
+        # Also without sync_fields: pcbnew cannot load the board otherwise.
+        fields_changed += sch_sync.clear_unsupported_sim_attr(tree)
         if remove_extra:
             orphans = sch_sync.remove_orphan_footprints(tree, components)
         else:

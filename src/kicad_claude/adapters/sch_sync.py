@@ -265,6 +265,19 @@ def sync_footprint_fields(tree: list, components: dict[str, dict]) -> list[dict]
     return changed
 
 
+def clear_unsupported_sim_attr(tree: list) -> list[dict]:
+    """Remove `exclude_from_sim` from every footprint of a board whose format
+    lacks it, with or without a symbol: one is enough to keep KiCAD 10 from
+    loading the board. Returns changes as `sync_footprint_fields` does."""
+    if _board_format_version(tree) >= FP_EXCLUDE_FROM_SIM_VERSION:
+        return []
+    return [
+        {"reference": ped.get_footprint_reference(fp), "fields": ["attr:exclude_from_sim"]}
+        for fp in ped.iter_footprints(tree)
+        if ped.set_footprint_attr_flags(fp, {"exclude_from_sim": False})
+    ]
+
+
 def _board_format_version(tree: list) -> int:
     """The board's `(version N)`, the format KiCAD wrote; 0 when missing."""
     node = sch_io.find_child(tree, "version")
