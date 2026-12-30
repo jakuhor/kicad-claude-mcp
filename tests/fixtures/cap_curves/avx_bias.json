@@ -1,0 +1,197 @@
+{
+ "chartType": "MlccBias",
+ "partType": "0805YD106KAT2A",
+ "selectedTemperature": 0,
+ "selectedDclTemperature": 0,
+ "selectedVoltagePercentage": 0,
+ "xMinimum": 0,
+ "xMaximum": 16,
+ "yMinimum": -80,
+ "yMaximum": 0,
+ "xUnits": "VDC",
+ "yUnits": "%",
+ "xVariable": "DC Bias",
+ "yVariable": "Cap. Change",
+ "xLogarithmic": false,
+ "yLogarithmic": false,
+ "charts": {
+  "MlccBias": {
+   "points": [
+    {
+     "xValue": 0,
+     "yValue": 0
+    },
+    {
+     "xValue": 0.4,
+     "yValue": -0.2981405689079423
+    },
+    {
+     "xValue": 0.8,
+     "yValue": -0.9159745553160725
+    },
+    {
+     "xValue": 1.2,
+     "yValue": -1.8463365788408603
+    },
+    {
+     "xValue": 1.6,
+     "yValue": -3.0785047108475583
+    },
+    {
+     "xValue": 2,
+     "yValue": -4.598406141375732
+    },
+    {
+     "xValue": 2.4,
+     "yValue": -6.388884675161221
+    },
+    {
+     "xValue": 2.8,
+     "yValue": -8.430022948585188
+    },
+    {
+     "xValue": 3.2,
+     "yValue": -10.699510909483962
+    },
+    {
+     "xValue": 3.6,
+     "yValue": -13.173051036827456
+    },
+    {
+     "xValue": 4,
+     "yValue": -15.82479002806905
+    },
+    {
+     "xValue": 4.4,
+     "yValue": -18.627766266476435
+    },
+    {
+     "xValue": 4.8,
+     "yValue": -21.55436230375142
+    },
+    {
+     "xValue": 5.24,
+     "yValue": -24.883192539957154
+    },
+    {
+     "xValue": 5.64,
+     "yValue": -27.979093664473055
+    },
+    {
+     "xValue": 6.04,
+     "yValue": -31.113562765177125
+    },
+    {
+     "xValue": 6.44,
+     "yValue": -34.26074956707262
+    },
+    {
+     "xValue": 6.84,
+     "yValue": -37.39617408490048
+    },
+    {
+     "xValue": 7.24,
+     "yValue": -40.49701229014296
+    },
+    {
+     "xValue": 7.64,
+     "yValue": -43.54233291253392
+    },
+    {
+     "xValue": 8.04,
+     "yValue": -46.51328317426919
+    },
+    {
+     "xValue": 8.44,
+     "yValue": -49.39322273843449
+    },
+    {
+     "xValue": 8.84,
+     "yValue": -52.167806557747596
+    },
+    {
+     "xValue": 9.24,
+     "yValue": -54.825018593828176
+    },
+    {
+     "xValue": 9.64,
+     "yValue": -57.355159506597886
+    },
+    {
+     "xValue": 10.04,
+     "yValue": -59.75079236212744
+    },
+    {
+     "xValue": 10.44,
+     "yValue": -62.00665115807746
+    },
+    {
+     "xValue": 10.84,
+     "yValue": -64.11951751035818
+    },
+    {
+     "xValue": 11.24,
+     "yValue": -66.08807118264617
+    },
+    {
+     "xValue": 11.64,
+     "yValue": -67.91272027946188
+    },
+    {
+     "xValue": 12.04,
+     "yValue": -69.59541687778083
+    },
+    {
+     "xValue": 12.44,
+     "yValue": -71.139463661211
+    },
+    {
+     "xValue": 12.84,
+     "yValue": -72.54931676831909
+    },
+    {
+     "xValue": 13.24,
+     "yValue": -73.83038959917498
+    },
+    {
+     "xValue": 13.64,
+     "yValue": -74.98886176943437
+    },
+    {
+     "xValue": 14.04,
+     "yValue": -76.03149678725921
+    },
+    {
+     "xValue": 14.44,
+     "yValue": -76.96547138202148
+    },
+    {
+     "xValue": 14.84,
+     "yValue": -77.79821876002796
+    },
+    {
+     "xValue": 15.24,
+     "yValue": -78.53728742367404
+    },
+    {
+     "xValue": 15.64,
+     "yValue": -79.19021658543537
+    },
+    {
+     "xValue": 16,
+     "yValue": -79.71034209740316
+    }
+   ],
+   "partType": "0805YD106KAT2A",
+   "name": null,
+   "mode": null,
+   "temperature": 0,
+   "prefixTemp": false,
+   "prefix": "25 °C",
+   "suffix": null
+  }
+ },
+ "requestFailed": false,
+ "message": null,
+ "requestedPartNumber": null
+}

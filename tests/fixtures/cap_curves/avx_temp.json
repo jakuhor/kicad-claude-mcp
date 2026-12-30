@@ -1,0 +1,73 @@
+{
+ "chartType": "MlccTemperature",
+ "partType": "0805YD106KAT2A",
+ "selectedTemperature": 0,
+ "selectedDclTemperature": 0,
+ "selectedVoltagePercentage": 0,
+ "xMinimum": -55,
+ "xMaximum": 85,
+ "yMinimum": -12,
+ "yMaximum": 0,
+ "xUnits": "°C",
+ "yUnits": "%",
+ "xVariable": "Temperature",
+ "yVariable": "Delta C",
+ "xLogarithmic": false,
+ "yLogarithmic": false,
+ "charts": {
+  "MlccTemperature": {
+   "points": [
+    {
+     "xValue": -55,
+     "yValue": -10.6998
+    },
+    {
+     "xValue": -35,
+     "yValue": -6.7316
+    },
+    {
+     "xValue": -15,
+     "yValue": -3.4532
+    },
+    {
+     "xValue": 1.5,
+     "yValue": -1.5009
+    },
+    {
+     "xValue": 20,
+     "yValue": -0.145
+    },
+    {
+     "xValue": 25,
+     "yValue": 0
+    },
+    {
+     "xValue": 35,
+     "yValue": -0.1448
+    },
+    {
+     "xValue": 45,
+     "yValue": -1.23
+    },
+    {
+     "xValue": 65,
+     "yValue": -5.47
+    },
+    {
+     "xValue": 85,
+     "yValue": -11.47
+    }
+   ],
+   "partType": "0805YD106KAT2A",
+   "name": null,
+   "mode": null,
+   "temperature": 0,
+   "prefixTemp": false,
+   "prefix": null,
+   "suffix": null
+  }
+ },
+ "requestFailed": false,
+ "message": null,
+ "requestedPartNumber": null
+}

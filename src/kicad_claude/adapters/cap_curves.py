@@ -14,6 +14,10 @@ around. Only the MPN is sent.
   - KEMET K-SIM (calculated from KEMET's model): `ksim3.kemet.com` `/pn`
     then `/plot` (`Vbias`, `TCC`). K-SIM's Vbias does not change with the
     ambient temperature, so it gives no `C_bias_at`.
+  - Kyocera AVX SpiCAT: `spicat.kyocera-avx.com/api` `Product/<pn>` then
+    `Chart/<type>/<id>/<pn>` (23 DC bias, 22 temperature). Measured or
+    modelled is not stated (`method: "vendor"`); its DC bias at 85 °C equals
+    the 25 °C curve, so it gives no `C_bias_at`.
 
 Stored curves use the spec-cache CURVE format, with y as the RETAINED
 share in "%": `C_bias` 100 at 0 V (of nominal), `C_temp` 100 at 25 °C,
@@ -35,7 +39,7 @@ import httpx
 from kicad_claude.adapters import datasheet_index as dsi
 
 CURVES_DIR = "curves"
-VENDORS = ("murata", "samsung", "kemet")
+VENDORS = ("murata", "samsung", "kemet", "avx")
 POINTS = 40              # stored points per curve (vendor curves have 60-500)
 MIN_INTERVAL_S = 1.0     # between two requests to one host
 DEFAULT_TEMPS_C = (85.0, 105.0, 125.0)
@@ -43,6 +47,7 @@ DEFAULT_TEMPS_C = (85.0, 105.0, 125.0)
 MURATA_URL = "https://ds.murata.com/simserve/characteristics"
 SAMSUNG_URL = "https://weblib.samsungsem.com/mlcc/mlcc-ec-data-sheet.do"
 KEMET_URL = "https://ksim3.kemet.com"
+AVX_URL = "https://spicat.kyocera-avx.com/api"
 _UA = "Mozilla/5.0 (compatible; kicad-claude)"
 
 _MURATA_RE = re.compile(r"^(GRM|GCM|GCJ|GJM|GRT|GCQ|GQM|GA2|GA3|GRJ|GCE|GCG|GXT|GMD|KCM|KC3|KRM|"
@@ -50,6 +55,10 @@ _MURATA_RE = re.compile(r"^(GRM|GCM|GCJ|GJM|GRT|GCQ|GQM|GA2|GA3|GRJ|GCE|GCG|GXT|
 _SAMSUNG_RE = re.compile(r"^CL\d\d[A-Z]\d{3}", re.I)
 _KEMET_RE = re.compile(r"^C(0201|0402|0603|0805|1206|1210|1808|1812|1825|2220|2225)"
                        r"[A-Z]\d{3}[A-Z][0-9A-Z]", re.I)
+# KAVX PNs (KGM21AR51C106KU) and historical AVX codes (0805YD106KAT2A: size, voltage, dielectric,
+# value, tolerance, "A" failure rate, termination)
+_AVX_RE = re.compile(r"^(KGM|KAM)\d\d|^(0201|0402|0603|0805|1206|1210|1812|1825|2220|2225)"
+                     r"[0-9A-Z][A-Z]\d{3}[A-Z]A[0-9A-Z]", re.I)
 
 
 class FormatChanged(ValueError):
@@ -64,9 +73,12 @@ def vendor_for(mpn: str, manufacturer: str = "") -> str | None:
             return v
     if "semco" in m or "electro-mechanics" in m:
         return "samsung"
+    if "kyocera" in m:
+        return "avx"
     if manufacturer.strip():
         return None   # a named other maker: never guess from the prefix
-    for v, rx in (("murata", _MURATA_RE), ("samsung", _SAMSUNG_RE), ("kemet", _KEMET_RE)):
+    for v, rx in (("murata", _MURATA_RE), ("samsung", _SAMSUNG_RE), ("kemet", _KEMET_RE),
+                  ("avx", _AVX_RE)):
         if rx.match(mpn.strip()):
             return v
     return None
@@ -266,7 +278,45 @@ def fetch_kemet(http, mpn: str, temps_c) -> dict:
             "source_url": f"https://ksim3.kemet.com/?pn={pn}", "curves": curves}
 
 
-FETCHERS = {"murata": fetch_murata, "samsung": fetch_samsung, "kemet": fetch_kemet}
+# ---- Kyocera AVX --------------------------------------------------------- #
+
+
+def _avx_points(d: dict) -> list:
+    try:
+        if d.get("requestFailed"):
+            return []
+        return next(([(p["xValue"], p["yValue"]) for p in c["points"]]
+                     for c in d["charts"].values() if c.get("points")), [])
+    except (KeyError, TypeError, AttributeError) as e:
+        raise FormatChanged("AVX charts") from e
+
+
+def fetch_avx(http, mpn: str, temps_c) -> dict:
+    r = http.get(f"{AVX_URL}/Product/{mpn}")
+    if r.status_code == 404:   # not an AVX PN (RFC 9110 problem JSON)
+        return {"status": "not_found"}
+    r.raise_for_status()
+    try:
+        d = r.json()
+        ptype, charts = d["type"], {c["id"] for c in d["data"]["charts"]}
+    except (KeyError, TypeError) as e:
+        raise FormatChanged("AVX Product record") from e
+    src = f"Kyocera AVX SpiCAT {mpn}"
+    curves: dict = {}
+    for cid, key, unit, cond in ((23, "C_bias", "V", "25 degC"), (22, "C_temp", "C", "")):
+        if cid not in charts:
+            continue
+        r = http.get(f"{AVX_URL}/Chart/{ptype}/{cid}/{mpn}")
+        r.raise_for_status()
+        xy = _avx_points(r.json())
+        if len(xy) >= 2:
+            curves[key] = _curve(xy, unit, cond, src, "vendor")
+    return {"status": "fetched" if curves else "no_curves", "vendor_pn": mpn,
+            "source_url": f"{AVX_URL}/Product/{mpn}", "curves": curves}
+
+
+FETCHERS = {"murata": fetch_murata, "samsung": fetch_samsung, "kemet": fetch_kemet,
+            "avx": fetch_avx}
 
 
 def fetch(mpn: str, manufacturer: str = "", temps_c=DEFAULT_TEMPS_C, http=None) -> dict:
@@ -275,8 +325,8 @@ def fetch(mpn: str, manufacturer: str = "", temps_c=DEFAULT_TEMPS_C, http=None) 
     vendor = vendor_for(mpn, manufacturer)
     if vendor is None:
         return {"mpn": mpn, "status": "unsupported",
-                "hint": "only Murata, Samsung and KEMET are fetched; extract the curve from "
-                        "the datasheet (curves.C_bias / C_temp) instead"}
+                "hint": "only Murata, Samsung, KEMET and Kyocera AVX are fetched; extract the "
+                        "curve from the datasheet (curves.C_bias / C_temp) instead"}
     http = http or _Http()
     try:
         rec = FETCHERS[vendor](http, mpn, temps_c)

@@ -68,6 +68,12 @@ class FakeHttp:
                 return _Resp(text=(FIX / "samsung_CL21A106KAYNNN.html").read_text(
                     encoding="utf-8"))
             return _Resp(text="error", status=500)
+        if url.startswith(cc.AVX_URL):
+            if not url.endswith(("/0805YD106KAT2A", "/KGM21AR51C106KU")):
+                return _Resp({"title": "Not Found", "status": 404}, status=404)
+            if "/Product/" in url:
+                return _Resp(_json("avx_product.json"))
+            return _Resp(_json("avx_bias.json" if "/Chart/20/23/" in url else "avx_temp.json"))
         raise AssertionError(url)
 
     def post(self, url, json=None, **kw):
@@ -86,6 +92,10 @@ def test_vendor_routing():
     assert cc.vendor_for("CL21A106KAYNNNE") == "samsung"
     assert cc.vendor_for("C0805C106K4PACTU") == "kemet"
     assert cc.vendor_for("C2012X5R1E106K125AB") is None           # TDK
+    assert cc.vendor_for("0805YD106KAT2A") == "avx"
+    assert cc.vendor_for("08055C104KAT2A") == "avx"
+    assert cc.vendor_for("KGM21AR51C106KU") == "avx"
+    assert cc.vendor_for("X", "KYOCERA AVX") == "avx"
     assert cc.vendor_for("X", "Murata Electronics") == "murata"    # field wins
     assert cc.vendor_for("GRM21BR61E106KA73", "TDK") is None       # named other maker
     assert cc.fetch("C2012X5R1E106K125AB", http=FakeHttp())["status"] == "unsupported"
@@ -127,6 +137,20 @@ def test_kemet_model_curves_and_all_zero_tcc():
     h2 = FakeHttp()
     h2.post = lambda url, json=None, **kw: _Resp("No match found.")
     assert cc.fetch("C0805C106K4PACTU", http=h2)["status"] == "not_found"
+
+
+def test_avx_curves_and_not_found():
+    h = FakeHttp()
+    r = cc.fetch("0805YD106KAT2A", http=h)
+    assert r["status"] == "fetched" and r["vendor"] == "avx"
+    cb, ct = r["curves"]["C_bias"], r["curves"]["C_temp"]
+    assert cb["points"][0] == [0.0, 100.0] and cb["points"][-1] == [16.0, pytest.approx(20.29, abs=0.1)]
+    assert cb["method"] == "vendor" and "C_bias_at" not in r["curves"]
+    assert ct["x_unit"] == "C" and dss.curve_at(ct, 25) == pytest.approx(100)
+    assert [u for u, _ in h.sent] == [f"{cc.AVX_URL}/Product/0805YD106KAT2A",
+                                      f"{cc.AVX_URL}/Chart/20/23/0805YD106KAT2A",
+                                      f"{cc.AVX_URL}/Chart/20/22/0805YD106KAT2A"]
+    assert cc.fetch("08055C999KAT2A", http=h)["status"] == "not_found"   # 404
 
 
 def test_changed_format_is_an_error_not_a_guess():
@@ -208,7 +232,8 @@ def test_mlcc_hot_uses_the_temperature_curve(tmp_path):
 @pytest.mark.network
 @pytest.mark.parametrize("mpn, vendor", [("GRM21BR61E106KA73L", "murata"),
                                          ("CL21A106KAYNNNE", "samsung"),
-                                         ("C0805C104K5RACTU", "kemet")])
+                                         ("C0805C104K5RACTU", "kemet"),
+                                         ("0805YD106KAT2A", "avx")])
 def test_live_vendor(mpn, vendor):
     r = cc.fetch(mpn, temps_c=(85,))
     assert r["status"] == "fetched" and r["vendor"] == vendor, r

@@ -6,7 +6,7 @@
 > review against the parts' datasheets, sourcing, manufacturing outputs,
 > signal-integrity calculations, RF design, and more.
 
-**155 MCP tools in 11 on-demand sets · 1142 tests (1055 fast, 78 acceptance, 9 network) · headless from idea to gerbers**
+**155 MCP tools in 11 on-demand sets · 1144 tests (1056 fast, 78 acceptance, 10 network) · headless from idea to gerbers**
 
 The server edits `.kicad_sch` / `.kicad_pcb` / `.kicad_pro` files directly, in
 KiCAD 10's own formatting — one added wire is a ten-line git diff, not a
@@ -263,7 +263,7 @@ all sets together about 20k, against 36.6k before the rework).
 - **Encrypted datasheets**: AES-encrypted PDFs (Panasonic, JST) are read through `pypdf[crypto]`
 - **Project datasheet folder**: `sync_datasheets` gives every schematic MPN its PDF in `datasheets/` and records the mapping in `datasheets/manifest.kicad-claude.json`. Existing vendor-named files (`8471fd.pdf`) are matched through the symbol's Datasheet URL, the PDF's own text (MPN or family stem) or the file name; the rest is downloaded. The folder is `<project>/datasheets`, or the nearest parent `datasheets/` up to the git root (one shared folder for a multi-board repo). Reports unmapped parts and orphan PDFs.
 - **Structured specs, extracted by the calling agent**: `get_datasheet_extraction_task` hands over the PDF path, the text of the pages holding the tables (chosen from the datasheet's table of contents — printed page numbers moved to the PDF page that names the section — then the best page per section: pinout, absolute maximum, recommended, electrical, thermal, application; each suggested page carries its reason), the part's schematic pins and nets, and the schema; `save_datasheet_extraction` validates the record and caches it in `datasheets/specs/<MPN>.json`. Every value carries its PDF page and SI unit; the server checks each number against the cited page's text with its sign, decimal point and unit (0.075 V must read `75 mV` or `0.075 V`; another scale only with that scale's unit, a bare table cell only at base scale; −40 needs its minus; `±15 V` satisfies only a −15 / 15 pair; Unicode minus and dashes, thousands separators and line-wrap hyphenation are tolerated) and warns (`unverified`) when it is not there. The extraction is bound to the PDF it was read from: the task returns the PDF's SHA-256, `save_datasheet_extraction` requires it back and refuses the save when the file changed in between; a saved record goes `stale` when its PDF changes later. `get_datasheet_specs` returns one record or the coverage. Saved and read records carry a `quality` score 0–100 with what is missing — pin table against the symbol's pin count (from the last netlist export), voltage ratings, electrical values, thermal, and the keys the analyzers read for the part's category — and `DQ-LOW` (info) below 50. A manifest entry that names a file outside `datasheets/` (a crafted manifest in a cloned repo) is refused. No value is taken from general knowledge. Pin behaviour the DC model uses goes in `pin_models` (clamp, trip current, bias current, input resistance, keyed by pin name). Graphs go in `curves` (points read off the plot, with page; e.g. a capacitor's `C_bias`, capacitance vs DC bias, and `C_temp`, vs temperature). The schema names the keys the analyzers read: capacitor `C`, `ESR`, `ESL`, rated `V`, `C_bias`; inductor `L`, `DCR`, `Isat`, `Irms*`; common-mode choke `Z_cm`, `DCR`, `I_rated`; LED `VF`, `IF`; constant-current regulator `I_reg`, `V_min`; connector `I_rated` (per contact) / `I_rated_total` (a rail's contacts together); `thermal.rth_ja` / `tj_max`; op-amp `GBW`; crystal `CL`.
-- **Capacitor DC-bias and temperature curves from the vendor**: `fetch_cap_curves` fetches each capacitor MPN's curves from the vendor's own design tool over plain HTTP — Murata SimSurfing (measured; also the DC-bias curve measured at 85 / 105 / 125 °C, `temps_c`, up to the dielectric's limit), Samsung Electro-Mechanics Component Library (measured DC bias and TCC; the packing letter is dropped from the MPN) and KEMET K-SIM (calculated from KEMET's model, marked `method: model`; an all-zero K-SIM series is no data). The vendor comes from the Manufacturer field, else the MPN prefix; others (TDK blocks automated clients) are `unsupported`, and their curves are extracted from the datasheet instead. Only the MPN is sent, one request per second per host. The curves are cached in `datasheets/curves/<MPN>.json` as retained share (`C_bias` 100 % at 0 V, `C_temp` 100 % at 25 °C, `C_bias_at[T]`), merged into the part's spec record (vendor curves win over a curve read off a PDF plot; a capacitor without an extraction gets a curves-only record), and used by the PDN bank, the SPICE DC-bias derating, `EM-TH-BIAS`, `TH-MLCC-HOT` (C at the estimated board temperature) and `PT-COUT-EFF`. Effective capacitance at a voltage and temperature interpolates the measured curves at temperature, else multiplies bias(V) × temp(T) (flagged as approximate). The endpoints are the vendors' web-tool back ends, not public APIs: a response that no longer parses is reported as `format changed`.
+- **Capacitor DC-bias and temperature curves from the vendor**: `fetch_cap_curves` fetches each capacitor MPN's curves from the vendor's own design tool over plain HTTP — Murata SimSurfing (measured; also the DC-bias curve measured at 85 / 105 / 125 °C, `temps_c`, up to the dielectric's limit), Samsung Electro-Mechanics Component Library (measured DC bias and TCC; the packing letter is dropped from the MPN), KEMET K-SIM (calculated from KEMET's model, marked `method: model`; an all-zero K-SIM series is no data) and Kyocera AVX SpiCAT (DC bias and temperature at 25 °C, new KAVX and historical AVX part numbers; measured or modelled is not stated, marked `method: vendor`). The vendor comes from the Manufacturer field, else the MPN prefix; others (TDK blocks automated clients) are `unsupported`, and their curves are extracted from the datasheet instead. Only the MPN is sent, one request per second per host. The curves are cached in `datasheets/curves/<MPN>.json` as retained share (`C_bias` 100 % at 0 V, `C_temp` 100 % at 25 °C, `C_bias_at[T]`), merged into the part's spec record (vendor curves win over a curve read off a PDF plot; a capacitor without an extraction gets a curves-only record), and used by the PDN bank, the SPICE DC-bias derating, `EM-TH-BIAS`, `TH-MLCC-HOT` (C at the estimated board temperature) and `PT-COUT-EFF`. Effective capacitance at a voltage and temperature interpolates the measured curves at temperature, else multiplies bias(V) × temp(T) (flagged as approximate). The endpoints are the vendors' web-tool back ends, not public APIs: a response that no longer parses is reported as `format changed`.
 - **BOM enrichment**: `enrich_bom_with_sourcing` queries the chosen sources per unique value and appends MPN / stock / price / URL / order-number columns (JLCPCB adds `jlc_lcsc`, `jlc_type`). Each line is priced at its quantity × `boards` from the price breaks (`<prefix>_qty_price`, `<prefix>_line_total`), and the result carries per-source `totals` for the batch
 - API keys never reach the log: request URLs are not logged and key-like query values are redacted.
 
@@ -733,7 +733,7 @@ kicad-claude-mcp/
 │   ├── indexer/                       # KiCAD library indexing (~10 MB cache)
 │   ├── templates/                     # blank project / sheet / PCB
 │   └── utils/                         # logging, geometry (mm, grid snap), paths
-├── tests/                             # 1042 fast + 75 acceptance + 9 network tests
+├── tests/                             # 1056 fast + 78 acceptance + 10 network tests
 └── docs/open_points.md                # the open-items queue
 ```
 
@@ -750,7 +750,11 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 - **Backups** go to `<project>/.backups/<timestamp>_<file>`; the newest 10 per file are kept. Add `.backups/` to `.gitignore`.
 - **Freerouting 2.5.0 needs Java 25+.** It is the tested version; the pass count goes in `--router.autorouter.max_passes` (2.5 deprecates `-mp`) and the stats are read from its log format.
 - **Closed-form analyses are estimators.** Impedance / current / crosstalk / thermal / return-path tools give ballpark numbers good for early design. Production hardware needs Ansys / Sonnet / Saturn PCB / Icepak for sign-off.
-- **Design review is only as good as its inputs.** Datasheet checks run only for parts with an extracted spec record; a net's voltage is known only from regulator outputs, series links, the DC operating-point model (resistor networks, clamps, zeners, switch scenarios) and the `rail_voltages` you pass. The model is static: the accepted limits are listed in OP-13 of `docs/open_points.md`.
+- **Design review is only as good as its inputs.** Datasheet checks run only for parts with an extracted spec record; a net's voltage is known only from regulator outputs, series links, the DC operating-point model (resistor networks, clamps, zeners, switch scenarios) and the `rail_voltages` you pass. The model is static, and these limits are accepted (each is stated in the tool output):
+  - no gate-charge, inrush or soft-start transients;
+  - efficiency curves come from the datasheet, often an application circuit at other VIN / VOUT / L (flagged "FAR from this stage"); capacitor ESR and switching losses outside the IC are not priced;
+  - pin currents, drive limits and output levels exist only where the spec cache has them (`DC-NODATA` lists the gaps);
+  - the circuit detectors are pin-name heuristics, validated on KiCAD's demo designs and synthetic netlists; a new design style can still trip them.
 
 ---
 
@@ -758,9 +762,9 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 
 ```bash
 uv run mcp dev server.py                          # MCP Inspector (browser UI)
-uv run pytest -m "not slow and not network" -q    # 1042 fast tests, ~2 min
-uv run pytest -m "slow" -q                        # 75 acceptance tests via kicad-cli (~8 min)
-uv run pytest -m "network" -q                     # 9 live distributor / vendor tests
+uv run pytest -m "not slow and not network" -q    # 1056 fast tests, ~2 min
+uv run pytest -m "slow" -q                        # 78 acceptance tests via kicad-cli (~8 min)
+uv run pytest -m "network" -q                     # 10 live distributor / vendor tests
 ```
 
 The slow tests need KiCAD installed and the library index built (`index_libraries`

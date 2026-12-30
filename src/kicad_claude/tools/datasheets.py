@@ -357,7 +357,7 @@ def register(mcp) -> None:
         refresh: bool = False,
     ) -> dict:
         """Capacitor DC-bias / temperature curves from Murata, Samsung, KEMET,
-        cached for the reviews. `parts`: refs or MPNs (default: every C with
+        Kyocera AVX, cached for the reviews. `parts`: refs or MPNs (default: every C with
         an MPN).
 
         Details:
@@ -365,16 +365,18 @@ def register(mcp) -> None:
         Cached in `datasheets/curves/<MPN>.json` unless `refresh`. `temps_c`
         (default 85, 105, 125): extra DC-bias curves measured at those
         temperatures (Murata; skipped past the dielectric's limit). Sources:
-        Murata SimSurfing, Samsung Component Library, KEMET K-SIM. Sends only
+        Murata SimSurfing, Samsung Component Library, KEMET K-SIM, Kyocera AVX
+        SpiCAT. Sends only
         the MPN. The vendor comes from the Manufacturer field, else
-        the MPN prefix (GRM/GCM/... Murata, CL.. Samsung, C0805C... KEMET);
+        the MPN prefix (GRM/GCM/... Murata, CL.. Samsung, C0805C... KEMET,
+        KGM.. / 0805YD106KAT2A AVX);
         others (TDK blocks automated clients) are `unsupported`: extract
         `curves.C_bias` / `C_temp` from the datasheet instead. Status per
         MPN: fetched, cached, no_curves, not_found, unsupported, error
         (`format changed` when a vendor's response no longer parses: the
         endpoints are the vendors' web-tool back ends, not public APIs).
-        Murata and Samsung curves are measured, KEMET's come from its model
-        (`method`). Stored y is the retained share: C_bias 100 % at 0 V,
+        Murata and Samsung curves are measured, KEMET's come from its model,
+        AVX does not say (`method`: measured / model / vendor). Stored y is the retained share: C_bias 100 % at 0 V,
         C_temp 100 % at 25 °C, C_bias_at[T] DC bias measured at T °C.
         `retained_pct` samples C_bias at 25 / 50 / 100 % of its voltage span.
         Used by: PDN bank (`review_emc`), `simulate_*` DC-bias derating,

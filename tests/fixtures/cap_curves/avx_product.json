@@ -1,0 +1,33 @@
+{
+ "name": "0805YD106KAT2A",
+ "type": 20,
+ "data": {
+  "charts": [
+   {
+    "id": 20,
+    "name": "Impedance",
+    "description": "Impedance"
+   },
+   {
+    "id": 21,
+    "name": "Esr",
+    "description": "ESR"
+   },
+   {
+    "id": 24,
+    "name": "RCurrent",
+    "description": "Ripple Current"
+   },
+   {
+    "id": 22,
+    "name": "Temperature",
+    "description": "Temperature"
+   },
+   {
+    "id": 23,
+    "name": "Bias",
+    "description": "DC Bias"
+   }
+  ]
+ }
+}
