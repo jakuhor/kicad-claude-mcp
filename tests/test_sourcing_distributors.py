@@ -153,6 +153,8 @@ _SEARCH_FN = {
     "mouser": "search_part",
     "tme": "search_part",
     "farnell": "search_part",
+    "jlcpcb": "search_part",
+    "lcsc": "search_part",
 }
 
 
@@ -471,8 +473,11 @@ def test_enrich_bom_prices_line_quantity_times_boards(tmp_path, monkeypatch):
         rows = list(_csv.DictReader(f))
     assert rows[0]["mo_sku"] == "603-RC0402"
     assert rows[0]["mo_qty_price"] == "0.6" and rows[0]["mo_line_total"] == "9.0"  # 15 pcs
-    assert rows[1]["mo_qty_price"] == "2.2" and rows[1]["mo_line_total"] == "11.0"  # 5 pcs
-    assert res["boards"] == 5 and res["totals"] == {"mouser": 20.0}
+    # 5 pcs needed: 10 at 0.6 cost less than 5 at 2.2
+    assert rows[1]["mo_buy_qty"] == "10" and rows[1]["mo_line_total"] == "6.0"
+    assert res["boards"] == 5 and res["totals"]["mouser"]["total"] == 15.0
+    assert res["totals"]["mouser"]["not_exact"] == ["R1,R2,R3", "C1"]  # a similar part's price
+    assert res["cheapest"]["lines"] == 0
     state.clear_active()
 
 
@@ -597,10 +602,12 @@ def test_tme_summarize_prefers_manufacturer_symbol_over_tme_symbol():
     assert out["mpn"] == "1N4007"
     assert out["tme_symbol"] == "1N4007-DIO"
     assert out["stock"] == 295573
-    # The 1-off break, not the cheapest one.
-    assert out["unit_price"] == 2.94
+    # The 1-off break, not the cheapest one, without the 21 % VAT: every other
+    # source quotes net.
+    assert out["unit_price"] == pytest.approx(2.94 / 1.21, abs=1e-4)
+    assert out["price_breaks"][1]["unit_price"] == pytest.approx(1.885 / 1.21, abs=1e-4)
     assert out["currency"] == "CZK"
-    assert out["price_type"] == "GROSS"
+    assert out["price_type"] == "NET"
     assert out["vat_rate"] == 21.0
     assert out["product_url"].endswith("/details/1n4007-dio/")
 
@@ -957,7 +964,7 @@ def test_enrich_bom_buys_the_minimum_order(tmp_path, monkeypatch):
     with out.open(encoding="utf-8", newline="") as f:
         row = next(_csv.DictReader(f))
     assert row["fn_sku"] == "1269406" and row["fn_buy_qty"] == "5"
-    assert res["totals"]["farnell"] == round(5 * 13.23, 2)
+    assert res["totals"]["farnell"]["total"] == round(5 * 13.23, 2)
     state.clear_active()
 
 
@@ -1006,3 +1013,214 @@ def test_every_https_call_uses_the_shared_context():
         assert text.count("verify=ssl_context()") == calls, p.name
         seen += calls
     assert seen >= 10
+
+
+# ===== BOM cost, makers, LCSC (OP-67 / OP-68 / OP-69) ====================== #
+
+_NO_INDEX = {"symbols": {}, "footprints": {}, "symbol_dirs": [], "footprint_dirs": []}
+
+
+def _offer(source, mpn, maker, price, currency="CZK", stock=1000, **kw):
+    return {"source": source, "mpn": mpn, "manufacturer": maker, "stock": stock,
+            "unit_price": price, "currency": currency, "sku": f"{source}-{mpn}",
+            "price_breaks": [{"qty": 1, "unit_price": price}], **kw}
+
+
+def _enrich(tmp_path, monkeypatch, bom_text, hits, **kw):
+    """`hits`: {source: {query: [hit, ...] or an exception text}}."""
+    import csv as _csv
+
+    write_blank_project(tmp_path / "demo", "demo")
+    state.set_active(tmp_path / "demo", "demo")
+    (tmp_path / "bom.csv").write_text(bom_text, encoding="utf-8")
+    mcp = _make_mcp(monkeypatch, _NO_INDEX)
+    for name, by_query in hits.items():
+        def search(query, limit=5, name=name, by_query=by_query):
+            found = by_query.get(query, [])
+            if isinstance(found, str):
+                raise sourcing_tools.source_error(name)(found)
+            return found
+        monkeypatch.setattr(getattr(sourcing_tools, name), _SEARCH_FN[name], search)
+    res = _call(mcp, "enrich_bom_with_sourcing", bom_path=str(tmp_path / "bom.csv"),
+                output_path=str(tmp_path / "out.csv"), sourcing_field="MPN",
+                sources=list(hits), **kw)
+    with (tmp_path / "out.csv").open(encoding="utf-8", newline="") as f:
+        rows = {r["Reference"]: r for r in _csv.DictReader(f)}
+    state.clear_active()
+    return res, rows
+
+
+def test_buy_up_to_a_break_only_when_cheaper_and_in_stock():
+    hit = {"price_breaks": [{"qty": 1, "unit_price": 1.0}, {"qty": 100, "unit_price": 0.1}]}
+    assert sourcing_tools.buy_qty({**hit, "stock": 5000}, 20) == 100   # 10 instead of 20
+    assert sourcing_tools.buy_qty({**hit, "stock": 5000}, 10) == 10    # the same cost
+    assert sourcing_tools.buy_qty({**hit, "stock": 60}, 20) == 20
+    assert sourcing_tools.buy_qty({**hit, "stock": 5000, "order_multiple": 30}, 20) == 120
+
+
+def test_digikey_picks_the_packaging_for_the_quantity(monkeypatch):
+    """Recorded 2026-12-30: the full reel is listed first."""
+    from kicad_claude.adapters import digikey
+
+    def variation(sku, pid, name, moq, stock, *breaks):
+        return {"DigiKeyProductNumber": sku, "PackageType": {"Id": pid, "Name": name},
+                "MinimumOrderQuantity": moq, "QuantityAvailableforPackageType": stock,
+                "StandardPricing": [{"BreakQuantity": q, "UnitPrice": p} for q, p in breaks]}
+    tape = ((1, 0.47), (10, 0.285), (100, 0.1802), (500, 0.1346))
+    hit = digikey._summarize_product({
+        "ManufacturerProductNumber": "TPD1E01B04DPYR", "UnitPrice": 0.47,
+        "Manufacturer": {"Name": "Texas Instruments"}, "QuantityAvailable": 228979,
+        "ProductVariations": [
+            variation("296-48721-2-ND", 1, "Tape & Reel (TR)", 10000, 220000, (10000, 0.08566)),
+            variation("296-48721-6-ND", 243, "Digi-Reel\u00ae", 1, 228979, *tape),
+            variation("296-48721-1-ND", 2, "Cut Tape (CT)", 1, 228979, *tape)]})
+    assert hit["sku"] == "296-48721-1-ND" and hit["packaging"] == "Cut Tape (CT)"
+    mcp = _make_mcp(monkeypatch, _NO_INDEX, dk_results=[hit])
+    few = _call(mcp, "check_availability", mpn="TPD1E01B04DPYR", sources=["digikey"], qty=50)
+    assert few["digikey"]["sku"] == "296-48721-1-ND" and few["digikey"]["buy_qty"] == 50
+    assert "variants" not in few["digikey"]
+    many = _call(mcp, "check_availability", mpn="TPD1E01B04DPYR", sources=["digikey"], qty=12000)
+    assert many["digikey"]["packaging"] == "Cut Tape (CT)"           # 1615 against two reels, 1713
+    many = _call(mcp, "check_availability", mpn="TPD1E01B04DPYR", sources=["digikey"], qty=9000)
+    assert many["digikey"]["sku"] == "296-48721-2-ND" and many["digikey"]["buy_qty"] == 10000
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ("TI", "TEXAS INSTRUMENTS", True), ("Littelfuse Inc.", "LITTELFUSE", True),
+    ("DIODES", "Diodes Incorporated", True), ("onsemi", "ON Semiconductor", True),
+    ("W\u00fcrth Elektronik", "Wurth Electronics Inc", True), ("Murata", "muRata", True),
+    ("Vishay Dale", "VISHAY SILICONIX", True), ("STMicroelectronics", "ST", True),
+    ("Kyocera AVX", "AVX Corporation", True), ("Analog Devices", "Linear Technology", True),
+    ("Texas Instruments", "TECH PUBLIC", False), ("Littelfuse", "DIOTEC SEMICONDUCTOR", False),
+    ("Analog Devices", "Analog Power", False), ("Taiwan Semiconductor", "ON Semiconductor", False),
+    ("", "TI", None)])
+def test_same_maker(a, b, same):
+    from kicad_claude.adapters.makers import same_maker
+    assert same_maker(a, b) is same
+
+
+def test_check_availability_keeps_other_makers_apart(monkeypatch):
+    mcp = _make_mcp(monkeypatch, _NO_INDEX, tme_results=[
+        _offer("tme", "SMF6.0A", "DIOTEC SEMICONDUCTOR", 5.9)])
+    call = dict(mpn="SMF6.0A", sources=["tme"])
+    assert _call(mcp, "check_availability", **call)["tme"]["unit_price"] == 5.9
+    r = _call(mcp, "check_availability", manufacturer="Littelfuse", **call)
+    assert r["tme"] is None and r["other_makers"]["tme"]["manufacturer"] == "DIOTEC SEMICONDUCTOR"
+
+
+def test_bom_cost_cheapest_mix_and_what_it_misses(tmp_path, monkeypatch):
+    bom = ("Reference,MPN,Manufacturer,Qty\n"
+           "D1,TPD1E01B04DPYR,TI,2\n"             # LCSC: a clone and a real one
+           "J4,NE8FBH-C5-LED1,Neutrik,1\n"        # LCSC: a meaningless price, no stock
+           "D2,SMF6.0A,Littelfuse,1\n"            # Farnell refuses, TME has another maker
+           "U1,LM358N,,1\n"
+           "H1,,,4\n")
+    hits = {
+        "mouser": {"TPD1E01B04DPYR": [_offer("mouser", "TPD1E01B04DPYR", "Texas Instruments", 11.0)],
+                   "NE8FBH-C5-LED1": [_offer("mouser", "NE8FBH-C5-LED1", "Neutrik", 500.0)],
+                   "LM358N": [_offer("mouser", "LM358N", "onsemi", 9.0)]},
+        "tme": {"SMF6.0A": [_offer("tme", "SMF6.0A", "DIOTEC SEMICONDUCTOR", 5.9)]},
+        "farnell": {"SMF6.0A": "403: Account Over Queries Per Second Limit"},
+        "lcsc": {"TPD1E01B04DPYR": [
+                     _offer("lcsc", "TPD1E01B04DPYR", "TECH PUBLIC", 0.04, "USD"),
+                     _offer("lcsc", "TPD1E01B04DPYR", "Texas Instruments", 0.18, "USD")],
+                 "NE8FBH-C5-LED1": [_offer("lcsc", "NE8FBH-C5-LED1", "Neutrik", 0.04, "USD",
+                                           stock=0)]}}
+    res, rows = _enrich(tmp_path, monkeypatch, bom, hits, boards=5)
+    assert res["totals"]["mouser"] == {"total": 2655.0, "currency": "CZK", "lines": 3,
+                                       "unpriced": {"not found": ["D2"]}}
+    assert res["totals"]["farnell"]["unpriced"]["not checked (query failed)"] == ["D2"]
+    assert res["totals"]["lcsc"]["total"] == 1.8 and res["totals"]["lcsc"]["currency"] == "USD"
+    assert res["totals"]["lcsc"]["unpriced"]["not enough stock"] == ["J4"]
+    # no rate is assumed: D1 is quoted in CZK and USD, so it is left open
+    cheap = res["cheapest"]
+    assert cheap["total"] == 2545.0 and cheap["lines"] == 2 and cheap["maker_unchecked"] == ["U1"]
+    assert "quoted in CZK, USD: pass exchange_rates" in cheap["unpriced"]
+    assert [k for k, v in cheap["unpriced"].items() if v == ["D2"]] == [
+        "not found: mouser, lcsc; only from another maker: tme; "
+        "not checked (query failed): farnell"]
+    assert {(o["line"], o["manufacturer"]) for o in res["other_makers"]} == {
+        ("D1", "TECH PUBLIC"), ("D2", "DIOTEC SEMICONDUCTOR")}
+    assert res["no_query"] == ["H1"] and rows["J4"]["best_source"] == "mouser"
+    assert rows["D1"]["best_source"] == "" and rows["D1"]["lcsc_manufacturer"] == "Texas Instruments"
+
+    (tmp_path / "b").mkdir()
+    res, rows = _enrich(tmp_path / "b", monkeypatch, bom, hits, boards=5,
+                        exchange_rates={"CZK": 1, "USD": 23.0})
+    assert rows["D1"]["best_source"] == "lcsc" and rows["D1"]["best_currency"] == "USD"
+    assert res["cheapest"]["total"] == 2545.0 + 1.8 * 23 and res["cheapest"]["currency"] == "CZK"
+    assert res["cheapest"]["by_source"] == {"lcsc": 1, "mouser": 2}
+    with pytest.raises(ValueError, match="has rate 1"):
+        sourcing_tools._check_rates({"EUR": 24.5})
+
+
+def test_bom_maker_comes_from_the_symbol_without_a_column(tmp_path, monkeypatch):
+    monkeypatch.setattr(sourcing_tools, "_symbol_makers", lambda sch: {"D1": "Littelfuse"})
+    res, rows = _enrich(tmp_path, monkeypatch, "Reference,MPN,Qty\nD1-D3,SMF6.0A,3\n",
+                        {"tme": {"SMF6.0A": [_offer("tme", "SMF6.0A", "DIOTEC", 5.9)]}})
+    assert res["totals"]["tme"]["unpriced"] == {"only from another maker": ["D1-D3"]}
+    assert rows["D1-D3"]["tme_mpn"] == ""
+
+
+def test_tme_phrase_is_cut_at_a_word(monkeypatch):
+    from kicad_claude.adapters import tme
+
+    long = "capacitor ceramic 22uF 25V X7R 1210 SMD Murata"
+    assert tme.short_phrase(long) == "capacitor ceramic 22uF 25V X7R 1210 SMD"
+    assert tme.short_phrase("22uF 10V") == "22uF 10V" and tme.short_phrase("x" * 50) == "x" * 40
+    sent = {}
+    monkeypatch.setattr(tme, "_get", lambda path, params: sent.update(params) or {})
+    mcp = _make_mcp(monkeypatch, _NO_INDEX)
+    r = _call(mcp, "search_distributors", query=long, sources=["tme"])
+    assert sent["phrase"] == r["sent_query"]["tme"] and len(sent["phrase"]) <= 40
+    assert "sent_query" not in _call(mcp, "search_distributors", query="22uF", sources=["tme"])
+
+
+def test_lcsc_reads_every_maker_of_the_number(monkeypatch):
+    from kicad_claude.adapters import jlcpcb, lcsc
+
+    def product(code, brand, price):   # fields recorded 2026-12-30
+        return {"code": 200, "msg": None, "result": {
+            "productCode": code, "productModel": "TPD1E01B04DPYR", "brandNameEn": brand,
+            "encapStandard": "X1SON-2", "split": 5, "minBuyNumber": 5, "stockNumber": 4699,
+            "productPriceList": [{"ladder": 50, "usdPrice": price / 2},
+                                 {"ladder": 5, "usdPrice": price}]}}
+    pages = {"C779389": product("C779389", "Texas Instruments", 0.18),
+             "C22435129": product("C22435129", "TECH PUBLIC", 0.04)}
+    monkeypatch.setattr(lcsc, "PAUSE_S", 0)
+    monkeypatch.setattr(jlcpcb, "search_part", lambda q, limit=5: [
+        {"mpn": m, "lcsc": c} for m, c in (("TPD1E01B04DPYR", "C779389"), ("ESD5311Z", "C1"),
+                                           ("TPD1E01B04DPYR", "C22435129"))])
+    monkeypatch.setattr(lcsc.httpx, "get", lambda url, params, **kw: _Resp(pages[params["productCode"]]))
+    hits = lcsc.search_part("tpd1e01b04dpyr")
+    assert [h["manufacturer"] for h in hits] == ["Texas Instruments", "TECH PUBLIC"]
+    assert hits[0]["price_breaks"][0] == {"qty": 5, "unit_price": 0.18}
+    assert sourcing_tools.buy_qty(hits[0], 7) == 10 and hits[0]["currency"] == "USD"
+    assert len(lcsc.search_part("C779389")) == 1
+    for bad in (_Resp({}, 403), _Resp({"code": 404, "msg": "gone"}),
+                _Resp({"code": 200, "result": {"productCode": "C1"}})):
+        monkeypatch.setattr(lcsc.httpx, "get", lambda *a, bad=bad, **k: bad)
+        with pytest.raises(lcsc.LCSCError):
+            lcsc.search_part("C1")
+
+
+def test_farnell_pauses_between_queries(monkeypatch):
+    from kicad_claude.adapters import farnell
+
+    now, slept = [100.0], []
+    monkeypatch.setenv("FARNELL_API_KEY", "k")
+    monkeypatch.setattr(farnell, "_last_call", float("-inf"))
+    monkeypatch.setattr(farnell.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(farnell.time, "sleep", slept.append)
+    monkeypatch.setattr(farnell.httpx, "get", lambda *a, **k: _Resp({}))
+    farnell.search_part("A")
+    now[0] += 0.1
+    farnell.search_part("B")
+    assert slept == [0.0, pytest.approx(0.5)]
+
+
+@pytest.mark.network
+def test_lcsc_live_shop_price():
+    from kicad_claude.adapters import lcsc
+    hit = next(h for h in lcsc.search_part("AP2112K-3.3TRG1") if h["sku"] == "C51118")
+    assert hit["unit_price"] and hit["min_qty"] >= 1 and hit["order_multiple"] >= 1

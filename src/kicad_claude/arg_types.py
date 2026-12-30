@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Iterable, Literal
 
-Source = Literal["digikey", "mouser", "tme", "farnell", "jlcpcb"]
+Source = Literal["digikey", "mouser", "tme", "farnell", "jlcpcb", "lcsc"]
 EmcGroup = Literal["ground", "switching", "decoupling", "io", "thermal"]
 CircuitGroup = Literal["power", "analog", "digital", "misc", "interfaces",
                        "power_conversion", "drives", "rf"]

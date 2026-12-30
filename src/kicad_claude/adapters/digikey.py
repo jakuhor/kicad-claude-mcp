@@ -195,6 +195,25 @@ def _summarize_search(payload: dict) -> list[dict]:
     return [_summarize_product(p) for p in products]
 
 
+def _variant(v: dict, product_stock: int) -> dict:
+    package = v.get("PackageType") or {}
+    stock = v.get("QuantityAvailableforPackageType")
+    min_qty = v.get("MinimumOrderQuantity") or None
+    return {
+        "sku": v.get("DigiKeyProductNumber") or "",
+        "packaging": package.get("Name") or "",
+        "price_breaks": sorted(
+            ({"qty": int(b["BreakQuantity"]), "unit_price": float(b["UnitPrice"])}
+             for b in v.get("StandardPricing") or []
+             if b.get("BreakQuantity") is not None and b.get("UnitPrice") is not None),
+            key=lambda b: b["qty"]),
+        "min_qty": min_qty,
+        # Id 1, "Tape & Reel": whole reels only
+        "order_multiple": min_qty if package.get("Id") == 1 else None,
+        "stock": product_stock if stock is None else stock,
+    }
+
+
 def _summarize_product(p: dict) -> dict:
     mfr = (p.get("Manufacturer") or {}).get("Name", "")
     mpn = p.get("ManufacturerProductNumber", "")
@@ -209,22 +228,21 @@ def _summarize_product(p: dict) -> dict:
     media = p.get("MediaLinks") or []
 
     # V4: the orderable DigiKey numbers and their price breaks sit in
-    # ProductVariations (cut tape, reel, Digi-Reel); the first is the default.
-    variation = (p.get("ProductVariations") or [{}])[0] or {}
-    breaks = sorted(
-        ({"qty": int(b["BreakQuantity"]), "unit_price": float(b["UnitPrice"])}
-         for b in variation.get("StandardPricing") or []
-         if b.get("BreakQuantity") is not None and b.get("UnitPrice") is not None),
-        key=lambda b: b["qty"])
+    # ProductVariations (cut tape, reel, Digi-Reel), in no useful order: the
+    # full reel is often first. The smallest minimum order is the default; the
+    # caller picks among `variants` for its quantity.
+    variants = sorted((_variant(v, stock) for v in p.get("ProductVariations") or [] if v),
+                      key=lambda v: (v["min_qty"] or 1, "digi-reel" in v["packaging"].lower()))
+    first = variants[0] if variants else {"sku": "", "price_breaks": []}
 
     return {
         "source": "digikey",
         "mpn": mpn,
-        "sku": variation.get("DigiKeyProductNumber") or "",
-        "price_breaks": breaks,
         "manufacturer": mfr,
         "description": description,
         "stock": stock,
+        **first,
+        "variants": variants,
         "unit_price": unit_price,
         "currency": os.environ.get("DIGIKEY_CURRENCY", "EUR"),
         "datasheet_url": p.get("DatasheetUrl") or "",

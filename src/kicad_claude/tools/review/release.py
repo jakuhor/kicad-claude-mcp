@@ -373,7 +373,7 @@ def register(mcp) -> None:
                         max_parts: int = 200, temp_range_c: list[float] | None = None,
                         netlist_path: str = "") -> dict:
         """Lifecycle and stock of every MPN in the active schematic at each source
-        in `sources` (exact MPN match, needs their API keys). Findings: LC-EOL
+        in `sources` (exact MPN match, needs API keys). Findings: LC-EOL
         (error), LC-NRND, LC-RESTRICTED, LC-STOCK (no stock anywhere),
         LC-SINGLE, LC-DIST-DROP, LC-NOTFOUND; with `temp_range_c=[-40, 85]`
         LC-TEMP (part range does not cover it) / LC-TEMP-NODATA.

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any
 
 import httpx
@@ -29,6 +30,8 @@ from kicad_claude.adapters import temp_grade  # noqa: E402
 quiet_http()
 
 DEFAULT_BASE = "https://api.element14.com"
+PAUSE_S = 0.6   # the free plan refuses more than 2 calls a second ("Account Over Queries")
+_last_call = float("-inf")
 
 
 class FarnellError(RuntimeError):
@@ -66,6 +69,9 @@ def _get(term: str, limit: int) -> list[dict]:
         "callInfo.apiKey": _api_key(),
     }
     url = f"{_base_url()}/catalog/products"
+    global _last_call
+    time.sleep(max(0.0, _last_call + PAUSE_S - time.monotonic()))
+    _last_call = time.monotonic()
     try:
         r = httpx.get(url, params=params, headers={"Accept": "application/json"}, timeout=20.0, verify=ssl_context())
     except httpx.HTTPError as e:

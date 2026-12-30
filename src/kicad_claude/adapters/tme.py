@@ -37,6 +37,9 @@ DEFAULT_BASE = "https://api.tme.eu"
 TOKEN_LEEWAY_SEC = 30  # tokens live 300 s; refresh a little early
 
 
+MAX_PHRASE = 40   # the API refuses a longer search phrase
+
+
 class TMEError(RuntimeError):
     """API call failed (network, auth, or 4xx/5xx)."""
 
@@ -162,12 +165,20 @@ def search_part(mpn: str, limit: int = 5) -> list[dict]:
     return _with_prices((data.get("elements") or [])[:limit])
 
 
+def short_phrase(query: str) -> str:
+    """`query` cut at a word boundary to the length TME accepts."""
+    query = query.strip()
+    if len(query) <= MAX_PHRASE:
+        return query
+    return query[:MAX_PHRASE + 1].rsplit(None, 1)[0][:MAX_PHRASE].rstrip()
+
+
 def search_keyword(query: str, limit: int = 5) -> list[dict]:
-    """Free-text search via `GET /products/search`."""
+    """Free-text search via `GET /products/search`, with `short_phrase`."""
     data = _get(
         "/products/search",
         {
-            "phrase": query,
+            "phrase": short_phrase(query),
             "scope[]": "products",
             "country": _country(),
             "limit": limit,
@@ -222,14 +233,15 @@ def _breaks(rows: list[dict], qty_key: str, price_key: str) -> list[dict]:
 
 def _summarize_part(p: dict, price: dict) -> dict:
     prices = price.get("prices") or {}
-    breaks = prices.get("elements") or []
-    unit_price = None
-    if breaks:
-        # `elements` is ordered by break quantity; the first is the 1-off price.
-        try:
-            unit_price = float(breaks[0].get("price"))
-        except (TypeError, ValueError):
-            unit_price = None
+    breaks = _breaks(prices.get("elements") or [], "amount", "price")
+    # GROSS prices include VAT at `vat_rate`; every other source quotes net.
+    vat_rate = (prices.get("tax") or {}).get("rate")
+    price_type = prices.get("type", "")
+    if price_type == "GROSS" and vat_rate:
+        breaks = [{**b, "unit_price": round(b["unit_price"] / (1 + float(vat_rate) / 100), 5)}
+                  for b in breaks]
+        price_type = "NET"
+    unit_price = breaks[0]["unit_price"] if breaks else None
 
     mfr_symbols = p.get("manufacturer_symbols") or []
     symbol = p.get("symbol", "")
@@ -252,9 +264,8 @@ def _summarize_part(p: dict, price: dict) -> dict:
         ),
         "tme_symbol": symbol,
         "sku": symbol,
-        "price_breaks": _breaks(breaks, "amount", "price"),
-        # GROSS prices include VAT at `vat_rate`; NET ones do not.
-        "price_type": prices.get("type", ""),
-        "vat_rate": (prices.get("tax") or {}).get("rate"),
+        "price_breaks": breaks,
+        "price_type": price_type,
+        "vat_rate": vat_rate,
         "product_status": p.get("product_status") or [],
     }
