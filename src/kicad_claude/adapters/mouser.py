@@ -19,6 +19,7 @@ import httpx
 logger = logging.getLogger("kicad-claude.adapters.mouser")
 
 from kicad_claude.utils.logging import quiet_http  # noqa: E402
+from kicad_claude.utils.tls import ssl_context  # noqa: E402
 from kicad_claude.adapters import temp_grade  # noqa: E402
 
 quiet_http()
@@ -74,7 +75,7 @@ def _post(path: str, body: dict[str, Any]) -> Any:
             params={"apiKey": _api_key()},
             json=body,
             headers={"Content-Type": "application/json", "Accept": "application/json"},
-            timeout=20.0,
+            timeout=20.0, verify=ssl_context(),
         )
     except httpx.HTTPError as e:
         raise MouserError(f"network error: {e}") from e

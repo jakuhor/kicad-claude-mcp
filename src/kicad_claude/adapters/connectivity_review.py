@@ -675,21 +675,35 @@ def check_part_fields(nl: Netlist, findings: list) -> dict:
     """A part's MPN against its Value and footprint: when the Value names a
     specific part (not the library symbol's own generic name) and neither it
     nor the footprint shares a token with the MPN, the MPN (and the
-    Manufacturer with it) is probably left over from a part swap."""
+    Manufacturer with it) is probably left over from a part swap. A Value
+    that is the MPN plus a short ending names another variant of the part
+    (NE8FBH-C5-LED1 vs -LED); the other way round, the MPN only adds the
+    package / reel suffix to a base name, which is normal."""
     from kicad_claude.adapters.power_review import parse_value
 
-    checked, stale = 0, []
+    checked, stale, variant = 0, [], []
     for ref, comp in sorted(nl.components.items(), key=lambda kv: _nat(kv[0])):
         mpn = (comp.get("fields") or {}).get("MPN", "").strip()
         value = (comp.get("value") or "").strip()
         if not mpn or kind(ref) in _VALUE_KINDS or parse_value(value) is not None:
             continue
+        flat = re.sub(r"[^A-Za-z0-9]", "", mpn).upper()
+        fp = (comp.get("footprint") or "").split(":")[-1]
+        full = re.sub(r"[^A-Za-z0-9]", "", value).upper()
+        if (not re.search(r"[\s(),;]", value) and re.search(r"\d", flat) and len(flat) >= 6
+                and full.startswith(flat) and 0 < len(full) - len(flat) <= 4):
+            checked += 1
+            variant.append(ref)
+            in_fp = full in re.sub(r"[^A-Za-z0-9]", "", fp).upper()
+            findings.append(_f("warning", "CR-MPN-VARIANT", ref,
+                               f"MPN {mpn} and Value {value!r} name different variants"
+                               f"{f'; footprint {fp!r} matches the Value' if in_fp else ''}. "
+                               f"Check which one is to be ordered."))
+            continue
         generic = comp.get("lib_id", "").split(":")[-1]
         if not re.search(r"\d", value) or value == generic:
             continue  # "LED", "Conn_01x04": no part named, nothing to compare
         checked += 1
-        flat = re.sub(r"[^A-Za-z0-9]", "", mpn).upper()
-        fp = (comp.get("footprint") or "").split(":")[-1]
         if any(t in flat for t in _tokens(value) | _tokens(fp)):
             continue
         stale.append(ref)
@@ -698,7 +712,7 @@ def check_part_fields(nl: Netlist, findings: list) -> dict:
                            f"MPN {mpn}{f' ({mfr})' if mfr else ''} shares nothing with Value "
                            f"{value!r} or footprint {fp!r}: left over from a part swap? "
                            f"Update MPN / Manufacturer, or the Value."))
-    return {"checked": checked, "stale": stale}
+    return {"checked": checked, "stale": stale, "variant": variant}
 
 
 def _nat(s: str) -> tuple:

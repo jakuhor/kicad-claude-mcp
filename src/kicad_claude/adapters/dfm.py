@@ -40,7 +40,11 @@ from collections import defaultdict
 from kicad_claude.adapters import pcb_editor
 from kicad_claude.adapters.board_thermal import exposed_pads
 from kicad_claude.adapters.pcb_geometry import board_outline_loops
-from kicad_claude.adapters.pcb_netlist import _footprint_rotation, pad_to_board_xy
+from kicad_claude.adapters.pcb_netlist import (
+    _footprint_rotation,
+    copper_layers,
+    pad_to_board_xy,
+)
 from kicad_claude.adapters.sch_io import find_child, find_children, is_call
 
 ERROR_POINTS, WARNING_POINTS = 10, 3
@@ -254,6 +258,58 @@ def check_spacing(items, min_clear: float) -> list[tuple]:
                     if g < min_clear - 1e-6:
                         out.append((layer, a[4], b[4], max(0.0, g)))
     return out
+
+
+def foreign_contacts(tree: list, new: list[list]) -> list[str]:
+    """Where the `new` track / via nodes of `tree` touch a pad, track or via
+    of another net, one line each. KiCAD gives a track or via the net of the
+    copper it touches when it rebuilds connectivity, so such a short comes out
+    of DRC as a clean board with the wrong net. Zones are left out (a refill
+    clears them), and copper without a net on either side."""
+    board = copper_layers(tree)
+    ids = {id(n) for n in new}
+
+    def shapes(want_new: bool) -> dict:
+        nodes = []
+        for n in tree[1:]:
+            if (id(n) in ids) != want_new:
+                continue
+            mid = _xy(n, "mid") if is_call(n, "arc") else None
+            if mid:   # an arc as two chords through its middle
+                keep = [c for c in n[1:] if not (is_call(c, "start") or is_call(c, "mid")
+                                                 or is_call(c, "end"))]
+                m = list(find_child(n, "mid")[1:])
+                nodes += [[n[0], ["start", *a], ["end", *b], *keep] for a, b in
+                          ((find_child(n, "start")[1:], m), (m, find_child(n, "end")[1:]))]
+            else:
+                nodes.append(n)
+        items = board_items([tree[0], *nodes])
+        vias, items["vias"] = items["vias"], []
+        by = _shapes(items)
+        for v in vias:
+            span = [board.index(x) for x in v["layers"] if x in board] or [0, len(board) - 1]
+            for lay in board[min(span):max(span) + 1]:
+                by[lay].append(("pt", v["p"], v["size"] / 2, v["net"], f"via {v['net']}"))
+        return by
+
+    mine, others = shapes(True), shapes(False)
+    out: dict[str, None] = {}
+    for layer, added in mine.items():
+        rest = [(s, _bbox(s)) for s in others.get(layer, []) if s[3]]
+        for i, a in enumerate(added):
+            if not a[3]:
+                continue
+            ba = _bbox(a)
+            for b, bb in rest + [(s, _bbox(s)) for s in added[i + 1:] if s[3]]:
+                if a[3] == b[3] or ba[0] > bb[2] or bb[0] > ba[2] or ba[1] > bb[3] or bb[1] > ba[3]:
+                    continue
+                if _gap(a, b) < 1e-6:
+                    x, y = (max(ba[0], bb[0]) + min(ba[2], bb[2])) / 2, (
+                        max(ba[1], bb[1]) + min(ba[3], bb[3])) / 2
+                    what = b[4] if b[0] != "pad" and b[4].startswith(("track ", "via ")) else (
+                        f"pad {b[4]} ({b[3]})")
+                    out.setdefault(f"{a[4]} touches {what} on {layer} near ({x:.3f}, {y:.3f})")
+    return list(out)
 
 
 def analyze(tree: list, preset: str, rules: dict) -> dict:

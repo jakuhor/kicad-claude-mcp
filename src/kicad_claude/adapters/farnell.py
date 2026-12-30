@@ -23,6 +23,7 @@ import httpx
 logger = logging.getLogger("kicad-claude.adapters.farnell")
 
 from kicad_claude.utils.logging import quiet_http  # noqa: E402
+from kicad_claude.utils.tls import ssl_context  # noqa: E402
 from kicad_claude.adapters import temp_grade  # noqa: E402
 
 quiet_http()
@@ -66,7 +67,7 @@ def _get(term: str, limit: int) -> list[dict]:
     }
     url = f"{_base_url()}/catalog/products"
     try:
-        r = httpx.get(url, params=params, headers={"Accept": "application/json"}, timeout=20.0)
+        r = httpx.get(url, params=params, headers={"Accept": "application/json"}, timeout=20.0, verify=ssl_context())
     except httpx.HTTPError as e:
         raise FarnellError(f"network error: {e}") from e
 

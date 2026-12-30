@@ -31,6 +31,7 @@ from kicad_claude.adapters import pcb_editor as ed
 from kicad_claude.adapters import project_settings as ps
 from kicad_claude.adapters import pcb_netlist
 from kicad_claude.adapters import safe_write
+from kicad_claude.adapters import sch_editor as sch_ed
 from kicad_claude.adapters import sch_io
 from kicad_claude.templates.blank import write_blank_pcb
 from kicad_claude.tools.library import index as lib_tools
@@ -53,6 +54,18 @@ def _load_active_pcb() -> tuple[list, Path]:
 def _save_with_backup(tree: list, pcb_path: Path) -> Path | None:
     """Write the board through the guarded path: lock check, backup, verify."""
     return safe_write.save_tree(tree=tree, path=pcb_path)
+
+
+def _refuse_foreign_copper(tree: list, new: list[list]) -> None:
+    """Raise when new tracks / vias touch another net's copper (OP-64)."""
+    from kicad_claude.adapters import dfm
+
+    hits = dfm.foreign_contacts(tree, new)
+    if hits:
+        raise ValueError(
+            "; ".join(hits[:5]) + (f"; and {len(hits) - 5} more" if len(hits) > 5 else "")
+            + ": KiCAD would silently move the new copper to that net, and DRC would "
+            "not report it")
 
 
 def _resolve_footprint(lib_id: str) -> Path:
@@ -323,11 +336,12 @@ def register(mcp) -> None:
         `net` may also be a legacy integer index, accepted only on a board
         that still has a net table (pre-KiCAD 10). A name the board does not
         know is refused: a track on a net nothing else carries is invisible
-        to KiCAD. Many segments at once: `edit_board`.
+        to KiCAD. A track touching another net's copper is refused too. Many segments at once: `edit_board`.
         """
         tree, path = _load_active_pcb()
-        ed.add_track(tree, x1_mm, y1_mm, x2_mm, y2_mm,
-                     width_mm=width_mm, layer=layer, net=net)
+        node = ed.add_track(tree, x1_mm, y1_mm, x2_mm, y2_mm,
+                            width_mm=width_mm, layer=layer, net=net)
+        _refuse_foreign_copper(tree, [node])
         backup = _save_with_backup(tree, path)
         return {
             "from_mm": [x1_mm, y1_mm],
@@ -624,6 +638,10 @@ def register(mcp) -> None:
         `plated=True` picks a `_Pad` variant (annular ring around the hole,
         useful for grounding the chassis). `plated=False` picks the bare
         non-plated through-hole.
+
+        With no schematic symbol of that reference the hole is marked
+        `board_only` (KiCAD's "Not in schematic"), so DRC's schematic parity
+        stays clean. A plated hole that needs a net belongs in the schematic.
         """
         idx = lib_tools._ensure_index()
         diam_str = f"{diameter_mm:g}"  # 3.2 → "3.2", 3.0 → "3"
@@ -666,7 +684,7 @@ def register(mcp) -> None:
         mod_path = _resolve_footprint(lib_id)
         fp_def = ed.fetch_footprint_def(mod_path)
         tree, path = _load_active_pcb()
-        ed.add_footprint(
+        fp = ed.add_footprint(
             tree,
             qualified_lib_id=lib_id,
             reference=reference,
@@ -675,12 +693,19 @@ def register(mcp) -> None:
             rotation=0, layer="F.Cu",
             fp_def_node=fp_def,
         )
+        board_only = not any(
+            sch_ed.get_symbol_property(s, "Reference") == reference
+            for p in sch_ed.hierarchy_sch_paths(state.get_active().sch_path)
+            for s in sch_ed.iter_instance_symbols(sch_io.parse_file(p)))
+        if board_only:
+            ed.set_footprint_attr_flags(fp, {"board_only": True})
         backup = _save_with_backup(tree, path)
         return {
             "reference": reference,
             "lib_id": lib_id,
             "diameter_mm": diameter_mm,
             "plated": plated,
+            "board_only": board_only,
             "position_mm": [x_mm, y_mm],
             "backup": str(backup) if backup else None,
         }
@@ -1014,6 +1039,7 @@ def register(mcp) -> None:
             layer=layer,
             net_name=net,
         )
+        _refuse_foreign_copper(tree, segs)
         backup = _save_with_backup(tree, path)
         # Total achieved length
         total = 0.0
@@ -1129,10 +1155,11 @@ def register(mcp) -> None:
 
         `net` may also be a legacy integer index, accepted only on a board
         that still has a net table (pre-KiCAD 10). A name the board does not
-        know is refused.
+        know is refused, and so is a via touching another net's copper.
         """
         tree, path = _load_active_pcb()
-        ed.add_via(tree, x_mm, y_mm, drill_mm=drill_mm, diameter_mm=diameter_mm, net=net)
+        node = ed.add_via(tree, x_mm, y_mm, drill_mm=drill_mm, diameter_mm=diameter_mm, net=net)
+        _refuse_foreign_copper(tree, [node])
         backup = _save_with_backup(tree, path)
         return {
             "position_mm": [x_mm, y_mm],

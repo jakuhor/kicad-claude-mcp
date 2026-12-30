@@ -986,3 +986,23 @@ def test_plugin_passes_every_distributor_key_as_a_sensitive_option():
         option = re.fullmatch(r"\$\{user_config\.(\w+)\}", value).group(1)
         assert options[option]["sensitive"] is (name in keys), name
         assert not options[option].get("required"), name  # every option is optional
+
+
+def test_every_https_call_uses_the_shared_context():
+    """OP-61: antivirus TLS scanning needs the operating system's roots."""
+    import re
+    import ssl
+    from pathlib import Path
+
+    import kicad_claude
+    from kicad_claude.utils.tls import ssl_context
+
+    ctx = ssl_context()
+    assert ctx is ssl_context() and ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+    seen = 0
+    for p in Path(kicad_claude.__file__).parent.rglob("*.py"):
+        text = p.read_text(encoding="utf-8")
+        calls = len(re.findall(r"httpx\.(?:get|post|request|stream|Client)\(", text))
+        assert text.count("verify=ssl_context()") == calls, p.name
+        seen += calls
+    assert seen >= 10

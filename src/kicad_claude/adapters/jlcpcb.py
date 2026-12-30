@@ -26,6 +26,7 @@ import httpx
 logger = logging.getLogger("kicad-claude.adapters.jlcpcb")
 
 from kicad_claude.utils.logging import quiet_http  # noqa: E402
+from kicad_claude.utils.tls import ssl_context  # noqa: E402
 
 quiet_http()
 
@@ -48,7 +49,7 @@ def _post(keyword: str, limit: int) -> list[dict]:
             _base_url() + _SEARCH_PATH,
             json=body,
             headers={"User-Agent": "kicad-claude-mcp", "Accept": "application/json"},
-            timeout=20.0,
+            timeout=20.0, verify=ssl_context(),
         )
     except httpx.HTTPError as e:
         raise JLCPCBError(f"JLCPCB request failed: {e}") from e

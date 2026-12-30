@@ -21,6 +21,7 @@ from urllib.parse import unquote, urljoin, urlparse
 import httpx
 
 from kicad_claude.adapters import sch_io
+from kicad_claude.utils.tls import ssl_context
 
 MAX_BYTES = 60 * 1024 * 1024
 _UA = "Mozilla/5.0 (compatible; kicad-claude-mcp datasheet fetch)"
@@ -110,6 +111,7 @@ def try_download(url: str, timeout: float = 30.0,
                 return None, f"took longer than {total_timeout:.0f} s"
             with httpx.stream(
                 "GET", url, follow_redirects=False, timeout=min(timeout, left),
+                verify=ssl_context(),
                 headers={"User-Agent": _UA, "Accept": "application/pdf,*/*;q=0.8"},
             ) as r:
                 if r.is_redirect and r.headers.get("location"):

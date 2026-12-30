@@ -191,6 +191,7 @@ def apply_ops(tree: list, ops: list[dict]) -> tuple[dict, list[dict]]:
     """Apply `ops` in order. Returns (count per kind, notes for ops that
     carry something the caller did not pass). Raises OpError("op N ...")."""
     b = _Board(tree)
+    before = list(tree)   # keeps removed nodes alive, so an id stays unique
     counts: dict[str, int] = {}
     notes: list[dict] = []
     for i, op in enumerate(ops):
@@ -207,6 +208,14 @@ def apply_ops(tree: list, ops: list[dict]) -> tuple[dict, list[dict]]:
         counts[kind] = counts.get(kind, 0) + 1
         if extra:
             notes.append({"i": i, **extra})
+    # After the last op: a batch may remove the old track and add the new one.
+    old = {id(n) for n in before}
+    new = [n for n in tree if id(n) not in old
+           and (ed.is_call(n, "segment") or ed.is_call(n, "via"))]
+    try:
+        pcb._refuse_foreign_copper(tree, new)
+    except ValueError as exc:
+        raise OpError(str(exc)) from None
     return counts, notes
 
 
@@ -250,7 +259,9 @@ def register(mcp) -> None:
         Returns `applied` (count per op kind), `notes` only for what the
         caller did not pass (a track's net taken from its pads, items
         removed, new text uuids, near-move positions), and `backup`. An op that fails raises "op N (kind): ..."
-        and nothing is written. `dry_run=True` applies in memory only.
+        and nothing is written; so does a new track or via that touches
+        another net's pad, track or via once all ops are applied (zones are
+        not checked). `dry_run=True` applies in memory only.
         Zones need `run_drc(refill_zones=True)` afterwards.
         """
         tree, path = pcb._load_active_pcb()

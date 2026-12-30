@@ -17,6 +17,7 @@ from kicad_claude.adapters import electrical_calc as ec
 from kicad_claude.adapters import pcb_editor as ed
 from kicad_claude.adapters import safe_write
 from kicad_claude.adapters import sch_io
+from kicad_claude.tools.pcb.layout import _refuse_foreign_copper
 
 logger = logging.getLogger("kicad-claude.tools.pcb.rf")
 
@@ -65,6 +66,7 @@ def register(mcp) -> None:
             perpendicular_offset_mm=perpendicular_offset_mm,
             net_name=net_arg,
         )
+        _refuse_foreign_copper(tree, nodes)
         backup = _save_with_backup(tree, pcb_path)
         return {
             "via_count": len(nodes),
@@ -123,6 +125,7 @@ def register(mcp) -> None:
             perpendicular_offset_mm=-offset_mm,
             net_name=net_arg,
         )
+        _refuse_foreign_copper(tree, upper + lower)
         backup = _save_with_backup(tree, pcb_path)
         return {
             "vias_added": len(upper) + len(lower),
@@ -172,11 +175,12 @@ def register(mcp) -> None:
 
         pcb_path = state.get_active_board_path()
         tree = sch_io.parse_file(pcb_path)
-        ed.add_track(
+        node = ed.add_track(
             tree,
             start_x_mm, start_y_mm, end_x_mm, end_y_mm,
             width_mm=width, layer=layer, net=net or 0,
         )
+        _refuse_foreign_copper(tree, [node])
         backup = _save_with_backup(tree, pcb_path)
         return {
             "track_width_mm": round(width, 4),

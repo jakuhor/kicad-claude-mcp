@@ -1077,3 +1077,34 @@ def test_stacked_pads_of_one_net_are_connected():
         (pad "A9" smd rect (at 5 0) (size 0.6 1.2) (layers "F.Cu") (net "VBUS"))))""")
     r = pcb_netlist.list_unrouted(tree)
     assert r["count"] == 1  # A4/B9 joined; only the link to A9 is missing
+
+
+def test_new_copper_on_another_net_is_refused(blank_project, tmp_path, monkeypatch):
+    """OP-64: a GND via on a /G11 track came back from KiCAD as a /G11 via,
+    with a clean DRC."""
+    mcp = _mcp_with_batch(monkeypatch, tmp_path)
+    _pads_on_sig(blank_project["pcb"])
+    _routed_board(blank_project["pcb"])
+    tree = sch_io.parse_file(blank_project["pcb"])
+    old = ed.add_track(tree, 60, 20, 70, 20, net="VCC")
+    sch_io.write_file(blank_project["pcb"], tree)
+    before = blank_project["pcb"].read_bytes()
+    via = {"op": "via", "x_mm": 65, "y_mm": 20, "net": "GND"}
+    with pytest.raises(ValueError, match=r"via GND touches track VCC on F.Cu near \(65.000, 20.000\)"
+                                         r".*nothing written"):
+        _call(mcp, "edit_board", ops=[via])
+    for tool, args in (
+            ("add_via", dict(x_mm=65, y_mm=20, net="GND")),
+            ("add_track", dict(x1_mm=65, y1_mm=15, x2_mm=65, y2_mm=25, net="GND")),
+            ("add_track", dict(x1_mm=20.8, y1_mm=15, x2_mm=20.8, y2_mm=25, net="GND")),  # R1.2
+            ("edit_board", dict(ops=[via | {"x_mm": 80}, {"op": "track", "from": [75, 20],
+                                                         "to": [85, 20], "net": "VCC"}]))):
+        with pytest.raises(ValueError, match="touches"):
+            _call(mcp, tool, **args)
+    assert blank_project["pcb"].read_bytes() == before
+    # another layer, clear copper, the same net: accepted
+    _call(mcp, "edit_board", dry_run=True, ops=[
+        {"op": "track", "from": [65, 15], "to": [65, 25], "layer": "B.Cu", "net": "GND"},
+        via | {"y_mm": 21}, via | {"x_mm": 68, "net": "VCC"}])
+    # and the via itself, when the batch also removes the track
+    _call(mcp, "edit_board", ops=[via, {"op": "remove", "uuid": str(ed.find_child(old, "uuid")[1])}])

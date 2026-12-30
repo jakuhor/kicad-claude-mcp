@@ -346,7 +346,9 @@ def register(mcp) -> None:
             disagrees with the datasheet;
           - `part_fields`: CR-MPN-STALE when a part's Value names a specific
             part and neither it nor the footprint shares a token with the
-            MPN (an MPN / Manufacturer left over from a part swap).
+            MPN (an MPN / Manufacturer left over from a part swap);
+            CR-MPN-VARIANT when the Value is the MPN plus a short ending
+            (another variant would be ordered).
 
         The pin -> rail map is returned so it can be checked against each
         datasheet; whether a rail is the *right* one is not judged here.

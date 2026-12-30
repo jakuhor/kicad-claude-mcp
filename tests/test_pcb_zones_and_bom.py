@@ -172,6 +172,22 @@ def test_add_mounting_hole_tool_resolves_lib_id(blank_project, tmp_path, monkeyp
     assert res2["reference"] == "H2"
 
 
+def test_mounting_hole_without_a_symbol_is_board_only(blank_project, tmp_path, monkeypatch):
+    """OP-65: four permanent extra_footprint parity warnings."""
+    import sexpdata
+
+    from kicad_claude.adapters import sch_editor
+
+    mcp = _make_mcp(monkeypatch, tmp_path)
+    assert _call(mcp, "add_mounting_hole", x_mm=10, y_mm=10)["board_only"] is True
+    monkeypatch.setattr(sch_editor, "iter_instance_symbols", lambda tree: iter(
+        [sexpdata.loads('(symbol (lib_id "M:H") (property "Reference" "H2"))')]))
+    assert _call(mcp, "add_mounting_hole", x_mm=20, y_mm=10)["board_only"] is False
+    fps = {pcb_ed.get_footprint_reference(f): [str(a) for a in pcb_ed.find_child(f, "attr")[1:]]
+           for f in pcb_ed.iter_footprints(sch_io.parse_file(state.get_active().pcb_path))}
+    assert "board_only" in fps["H1"] and "board_only" not in fps["H2"]
+
+
 def test_add_mounting_hole_unknown_diameter_raises(blank_project, tmp_path, monkeypatch):
     mcp = _make_mcp(monkeypatch, tmp_path)
     with pytest.raises(FileNotFoundError, match="MountingHole"):

@@ -12,6 +12,8 @@ Assembly (from the `.kicad_pcb`):
     (`assembly_sides`, AS-SIDE), through-hole parts (AS-THT, info);
   - fiducials: fewer than `fiducials_min` on a side carrying SMD parts
     (AS-FIDUCIAL);
+  - pad entry: tracks that enter an SMD pad at a corner or along its edge
+    (AS-PAD-ENTRY);
   - polarity: polarized parts (diodes, LEDs, polarized caps, ICs) with no
     silkscreen graphic of their own (AS-SILK-POLARITY, info).
 
@@ -319,6 +321,9 @@ def pin1_marked(f: dict) -> bool:
     return False
 
 
+ENTRY_MARGIN_MM = 0.04    # track edge to pad corner: closer counts as the corner
+ENTRY_CENTRED_MM = 0.05   # a centre line this close to the pad's axis is centred
+
 _SMALL_PKG = re.compile(r"(?<!\d)(01005|0201|0402)(?!\d)|_(0603|1005)Metric")
 
 
@@ -423,6 +428,88 @@ def _tombstoning(tree: list, fps: list[dict], findings: list,
         findings.append(_f("info", "AS-TOMBSTONE", "",
                            "The board's custom DRC rules set zone_connection: per-pad or zone "
                            "settings above may be overridden there (not evaluated)."))
+    return out
+
+
+def _pad_entry(tree: list, skip: set[str]) -> list[dict]:
+    """SMD pads a same-net track enters at a corner or along an edge, the
+    worst entry per pad. In the pad's own frame, each track centre line is cut
+    with the four outline edges (extended by half the track): copper past the
+    end of the edge is `corner` when the centre line still crosses the edge,
+    `edge` when it passes outside the pad and only skims it; less than
+    ENTRY_MARGIN_MM left to the corner is `corner` as well.
+
+    Not judged: round, oval and custom pads (no corners), exposed pads, a pad
+    joined to a filled pour or carrying a via (the copper around it is what
+    the solder sees), and a track as wide as the pad when it is centred."""
+    from kicad_claude.adapters import dfm
+    from kicad_claude.adapters.board_thermal import exposed_pads
+    from kicad_claude.adapters.pcb_netlist import _filled_zones, _zone_touches_pad
+    items = dfm.board_items(tree)
+    tracks, vias, by_ref = defaultdict(list), defaultdict(list), defaultdict(list)
+    for t in items["tracks"]:
+        tracks[(t["layer"], t["net"])].append(t)
+    for v in items["vias"]:
+        vias[v["net"]].append(v["p"])
+    fills = defaultdict(list)
+    for z in _filled_zones(tree)[0]:
+        xs, ys = [p[0] for p in z["points"]], [p[1] for p in z["points"]]
+        fills[(z["layer"], z["net_name"])].append(
+            (min(xs), min(ys), max(xs), max(ys), z["points"]))
+    for p in items["pads"]:
+        by_ref[p["ref"]].append(p)
+    out = []
+    for ref, pads in by_ref.items():
+        if ref in skip:
+            continue
+        exposed = {id(p) for p in exposed_pads({"pads": pads})}
+        for p in pads:
+            if p["type"] != "smd" or p["shape"] not in ("rect", "roundrect") or not p["net"] \
+                    or not p["number"] or id(p) in exposed:
+                continue
+            layer = next((x for x in p["layers"] if x in ("F.Cu", "B.Cu")), "")
+            near = tracks.get((layer, p["net"]))
+            if not near or any(dfm._in_pad(v, p) for v in vias[p["net"]]):
+                continue
+            (cx, cy), half = p["c"], (p["w"] / 2, p["h"] / 2)
+            reach = math.hypot(*half)
+            if any(x0 - reach <= cx <= x1 + reach and y0 - reach <= cy <= y1 + reach
+                   and _zone_touches_pad({"point": p["c"], "corners": p["corners"]}, poly)
+                   for x0, y0, x1, y1, poly in fills[(layer, p["net"])]):
+                continue
+            ca, sa = math.cos(p["angle"]), math.sin(p["angle"])
+
+            def local(q, cx=cx, cy=cy, ca=ca, sa=sa):
+                dx, dy = q[0] - cx, q[1] - cy
+                return dx * ca - dy * sa, dx * sa + dy * ca
+            worst = None
+            for t in near:
+                if _seg_dist(p["c"], t["a"], t["b"]) > reach + t["w"] / 2:
+                    continue
+                u, v, w = local(t["a"]), local(t["b"]), t["w"] / 2
+                for ax in (0, 1):
+                    d, end = v[ax] - u[ax], half[1 - ax]   # `end`: the edge's half length
+                    if abs(d) < 1e-6:
+                        continue
+                    for sign in (-1, 1):
+                        k = (sign * half[ax] - u[ax]) / d
+                        if not 0 <= k <= 1:
+                            continue
+                        off = abs(u[1 - ax] + k * (v[1 - ax] - u[1 - ax]))
+                        past = off + w - end           # copper beyond the corner
+                        if off > end + w or past <= -ENTRY_MARGIN_MM or off <= max(
+                                ENTRY_CENTRED_MM, (0.25 * end if w >= end else 0)):
+                            continue
+                        if worst is None or past > worst[0]:
+                            m = [0.0, 0.0]
+                            m[ax] = sign * half[ax]
+                            worst = (past, "edge" if off > end else "corner",
+                                     (cx + m[0] * ca + m[1] * sa, cy - m[0] * sa + m[1] * ca))
+            if worst:
+                out.append({"ref": ref, "pad": p["number"], "net": p["net"], "layer": layer,
+                            "entry": worst[1], "past_corner_mm": round(worst[0], 3),
+                            "pad_at_mm": [round(cx, 3), round(cy, 3)],
+                            "enter_at_mm": [round(c, 3) for c in worst[2]]})
     return out
 
 
@@ -682,12 +769,22 @@ def check_assembly(tree: list, assembly_sides: str = "auto", min_spacing_mm: flo
                            f"{'; ...' if len(hits) > 3 else ''}): the power path detours "
                            f"around it. Keep the input -> protection -> switch / regulator "
                            f"chain in one region, unless this part belongs there."))
+    entries = _pad_entry(tree, {f["ref"] for f in fps if "dnp" in f["attrs"]})
+    for e in entries:
+        x, y = e["enter_at_mm"]
+        findings.append(_f("warning", "AS-PAD-ENTRY", e["ref"],
+                           f"Pad {e['pad']} ({e['net']}): a track "
+                           + ("runs along the pad edge" if e["entry"] == "edge" else
+                              "enters at the pad corner")
+                           + ": uneven copper can pull the part aside in reflow. Enter straight "
+                             f"through the middle of that edge, ({x:g}, {y:g})."))
     order = {"error": 0, "warning": 1, "info": 2}
     findings.sort(key=lambda x: (order[x["severity"]], x["rule"], x["ref"]))
     return {"footprints": len(fps), "fitted": len(fitted), "smd": len(smd), "tht": len(tht),
             "fiducials": [f["ref"] for f in fid], "courtyard_conflicts": pairs,
             "edge": edge, "heights": sorted(height_rows, key=lambda r: -r["height_mm"]),
             "testpoints": testpoints, "tombstoning": tombstones, "orientation": orientation,
+            "pad_entry": entries,
             "findings": findings,
             "counts": {k: sum(1 for x in findings if x["severity"] == k) for k in order}}
 

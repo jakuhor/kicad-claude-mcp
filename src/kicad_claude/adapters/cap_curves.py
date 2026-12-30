@@ -37,6 +37,7 @@ from pathlib import Path
 import httpx
 
 from kicad_claude.adapters import datasheet_index as dsi
+from kicad_claude.utils.tls import ssl_context
 
 CURVES_DIR = "curves"
 VENDORS = ("murata", "samsung", "kemet", "avx")
@@ -110,7 +111,7 @@ class _Http:
 
     def __init__(self, timeout: float = 20.0):
         self.c = httpx.Client(timeout=timeout, headers={"User-Agent": _UA},
-                              follow_redirects=True)
+                              follow_redirects=True, verify=ssl_context())
         self.last: dict[str, float] = {}
 
     def _wait(self, url: str):

@@ -565,6 +565,9 @@ def register(mcp) -> None:
         a relief (info), or track widths > 3x apart (info); reliefs on both
         pads are not reported; a .kicad_dru zone_connection rule is stated;
         per-side passive orientation as data (`orientation`),
+        SMD pads a same-net track enters at a corner or skims along an edge
+        (AS-PAD-ENTRY, warning, with the point to enter at; `pad_entry`; not
+        judged: round pads, exposed pads, pads in a pour or with a via),
         polarized parts with no silkscreen of their own
         (AS-SILK-POLARITY) or no mark nearer pad 1 than the other pads
         (AS-PIN1-MARK: pin-1 dot, cathode bar, chamfer), parts standing in

@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from kicad_claude import state
 from kicad_claude.adapters import sch_io
 
 # Backups kept per file, newest first. Enough to undo a bad run by hand,
@@ -122,7 +123,9 @@ def lock_status(lock: Path) -> dict:
 
 
 def check_not_locked(path: Path) -> None:
-    """Raise `ProjectLockedError` when KiCAD holds `path` or its project open."""
+    """Raise `ProjectLockedError` when KiCAD holds `path` or its project open,
+    `ProjectNotConfirmedError` when the project was only restored at startup."""
+    state.check_confirmed()
     if _env_flag(IGNORE_LOCK_ENV, False):
         return
     for lock in lock_files_for(path):

@@ -28,6 +28,7 @@ from kicad_claude.utils.kicad_paths import cache_dir
 logger = logging.getLogger("kicad-claude.adapters.digikey")
 
 from kicad_claude.utils.logging import quiet_http  # noqa: E402
+from kicad_claude.utils.tls import ssl_context  # noqa: E402
 
 quiet_http()
 
@@ -99,7 +100,7 @@ def _fetch_token() -> str:
                 "grant_type": "client_credentials",
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
-            timeout=20.0,
+            timeout=20.0, verify=ssl_context(),
         )
     except httpx.HTTPError as e:
         raise DigiKeyError(f"network error fetching token: {e}") from e
@@ -135,7 +136,7 @@ def _request(method: str, path: str, *, json_body: Any = None, params: dict | No
     url = f"{_base_url()}{path}"
     try:
         r = httpx.request(
-            method, url, json=json_body, params=params, headers=headers, timeout=20.0
+            method, url, json=json_body, params=params, headers=headers, timeout=20.0, verify=ssl_context()
         )
     except httpx.HTTPError as e:
         raise DigiKeyError(f"network error: {e}") from e
@@ -146,7 +147,7 @@ def _request(method: str, path: str, *, json_body: Any = None, params: dict | No
         _token_cache_path().unlink(missing_ok=True)
         headers["Authorization"] = f"Bearer {_fetch_token()}"
         r = httpx.request(
-            method, url, json=json_body, params=params, headers=headers, timeout=20.0
+            method, url, json=json_body, params=params, headers=headers, timeout=20.0, verify=ssl_context()
         )
 
     if r.status_code >= 400:

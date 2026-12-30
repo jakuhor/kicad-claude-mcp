@@ -356,5 +356,27 @@ def test_mpn_left_over_from_a_part_swap(tmp_path):
     out = crv.check_part_fields(nl, findings)
     assert [f["ref"] for f in findings] == ["J4"]
     assert findings[0]["rule"] == "CR-MPN-STALE" and "Amphenol" in findings[0]["message"]
-    assert out == {"checked": 2, "stale": ["J4"]}  # U1: Value is its symbol name
+    assert out == {"checked": 2, "stale": ["J4"], "variant": []}  # U1: Value is its symbol name
     assert "part_fields" in crv.CHECKS
+
+
+def test_mpn_of_another_variant_than_the_value(tmp_path):
+    """OP-63: the etherCON's Value and footprint said -LED1, the MPN -LED."""
+    from kicad_claude.adapters import connectivity_review as crv
+
+    nl = pr.Netlist()
+
+    def part(ref, value, fp, mpn, lib="x:generic"):
+        nl.components[ref] = {"ref": ref, "value": value, "footprint": fp, "lib_id": lib,
+                              "fields": {"MPN": mpn}}
+
+    part("J4", "NE8FBH-C5-LED1", "MADI:NE8FBH-C5-LED1", "NE8FBH-C5-LED")
+    part("J5", "NE8FBH-C5-LED1", "MADI:J", "NE8FBH-C5-LED", lib="MADI:NE8FBH-C5-LED1")
+    part("D1", "TPD1E01B04", "Diode_SMD:D_0402_1005Metric", "TPD1E01B04DPYR")   # reel suffix
+    part("U1", "LM358DR (dual)", "Package_SO:SOIC-8", "LM358DR")                # a note
+    part("J6", "NE8FBH-C5-LED1", "MADI:NE8FBH-C5-LED1", "NE8FBH-C5-LED1")
+    findings: list = []
+    out = crv.check_part_fields(nl, findings)
+    assert out["variant"] == ["J4", "J5"] and out["stale"] == []
+    assert {f["rule"] for f in findings} == {"CR-MPN-VARIANT"}
+    assert "footprint" in findings[0]["message"] and "footprint" not in findings[1]["message"]

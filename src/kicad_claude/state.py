@@ -46,20 +46,26 @@ class ActiveProject:
 _active: ActiveProject | None = None
 _active_sheet: str | None = None  # filename relative to proj.path; None == root
 _active_board: str | None = None  # filename relative to proj.path; None == proj.pcb_path
+_unconfirmed = False  # restored at startup, not chosen with set_project yet
 
 
 class NoActiveProjectError(RuntimeError):
     """Raised when a tool needs a project but none has been set."""
 
 
+class ProjectNotConfirmedError(RuntimeError):
+    """A write while the project is only the one restored at startup."""
+
+
 def set_active(path: Path | str, name: str) -> ActiveProject:
     """Mark a project as active. Validates that the three files exist."""
-    global _active, _active_sheet, _active_board
+    global _active, _active_sheet, _active_board, _unconfirmed
     project = ActiveProject(path=Path(path).resolve(), name=name)
     project.validate()
     _active = project
     _active_sheet = None  # reset to root on project switch
     _active_board = None  # reset to default board on project switch
+    _unconfirmed = False
     return project
 
 
@@ -78,10 +84,24 @@ def get_active_or_none() -> ActiveProject | None:
 
 def clear_active() -> None:
     """Reset the active project (used in tests)."""
-    global _active, _active_sheet, _active_board
+    global _active, _active_sheet, _active_board, _unconfirmed
     _active = None
     _active_sheet = None
     _active_board = None
+    _unconfirmed = False
+
+
+def check_confirmed() -> None:
+    """Raise when the active project was only restored from the last session:
+    a caller that forgot `set_project` must not edit the live files."""
+    if not _unconfirmed or _active is None:
+        return
+    was = [f"active {kind} was {name!r}, set it again" for kind, name in
+           (("sheet", _active_sheet), ("board", _active_board)) if name]
+    raise ProjectNotConfirmedError(
+        f"nothing written: {_active.pro_path} was restored from the last session, "
+        f"not chosen in this one. Call set_project with the project to edit"
+        + (f" ({'; '.join(was)})." if was else "."))
 
 
 # --------------------------------------------------------------------------- #
@@ -228,8 +248,9 @@ def remember() -> None:
 
 def restore() -> ActiveProject | None:
     """Reactivate what `remember` stored for this working directory, when its
-    files still exist. Returns the project, or None."""
-    global _active_sheet, _active_board
+    files still exist. Returns the project, or None. Reads work on it; the
+    first write needs `set_project` (`check_confirmed`)."""
+    global _unconfirmed
     if _session_file is None or not _session_file.is_file():
         return None
     try:
@@ -245,4 +266,5 @@ def restore() -> ActiveProject | None:
             setter(value)
         except (OSError, ValueError):
             pass
+    _unconfirmed = True
     return proj

@@ -29,6 +29,7 @@ import httpx
 logger = logging.getLogger("kicad-claude.adapters.tme")
 
 from kicad_claude.utils.logging import quiet_http  # noqa: E402
+from kicad_claude.utils.tls import ssl_context  # noqa: E402
 
 quiet_http()
 
@@ -88,7 +89,7 @@ def _fetch_token() -> str:
                 "Accept": "application/json",
             },
             data={"grant_type": "client_credentials"},
-            timeout=20.0,
+            timeout=20.0, verify=ssl_context(),
         )
     except httpx.HTTPError as e:
         raise TMEError(f"network error fetching token: {e}") from e
@@ -126,12 +127,12 @@ def _get(path: str, params: dict[str, Any]) -> dict:
         "Accept-Language": _language(),
     }
     try:
-        r = httpx.get(url, params=params, headers=headers, timeout=20.0)
+        r = httpx.get(url, params=params, headers=headers, timeout=20.0, verify=ssl_context())
         if r.status_code == 401:
             # Token expired mid-flight; one retry with a fresh one.
             logger.info("TME 401 — refreshing bearer token and retrying")
             headers["Authorization"] = f"Bearer {_fetch_token()}"
-            r = httpx.get(url, params=params, headers=headers, timeout=20.0)
+            r = httpx.get(url, params=params, headers=headers, timeout=20.0, verify=ssl_context())
     except httpx.HTTPError as e:
         raise TMEError(f"network error: {e}") from e
 

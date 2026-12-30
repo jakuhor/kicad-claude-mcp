@@ -773,3 +773,39 @@ def test_tombstoning_edges_relief_widths_and_dru(tmp_path):
     tb = ar.check_assembly(_pour_pcb(tmp_path, [_passive("C3", 3, 5), via]),
                            heights=False)["tombstoning"]
     assert tb == []
+
+
+def test_pad_entry_corner_edge_and_straight(tmp_path):
+    """OP-66: tracks that enter pads at a corner; DRC does not report them."""
+    from kicad_claude.adapters import assembly_review as ar
+    from kicad_claude.adapters import sch_io
+
+    def run(*tracks, extra=(), rot=0):
+        segs = [f'(segment (start {a} {b}) (end {c} {d}) (width {w}) (layer "F.Cu") (net "{n}"))'
+                for a, b, c, d, w, n in tracks]
+        p = tmp_path / "b.kicad_pcb"
+        p.write_text('(kicad_pcb (version 20260206) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+                     + " ".join([_passive("C1", 10, 10, rot), *segs, *extra]) + ")",
+                     encoding="utf-8")
+        r = ar.check_assembly(sch_io.parse_file(p), heights=False)
+        assert [f["ref"] for f in r["findings"] if f["rule"] == "AS-PAD-ENTRY"] == [
+            e["ref"] for e in r["pad_entry"]]
+        return [(e["pad"], e["entry"]) for e in r["pad_entry"]]
+
+    # pad 1 (SIG) spans x 9.25..9.75, y 9.75..10.25
+    assert run((5, 10, 9.5, 10, 0.2, "SIG")) == []                  # straight, centred
+    assert run((5, 10, 9.5, 10, 0.8, "SIG")) == []                  # wider than the pad, centred
+    assert run((9.5, 5, 9.5, 10, 0.2, "SIG")) == []                 # from the side, centred
+    assert run((5, 10.2, 9.5, 10.2, 0.2, "SIG")) == [("1", "corner")]
+    assert run((5, 10.3, 9.6, 10.3, 0.2, "SIG")) == [("1", "edge")]
+    assert run((5, 5.5, 9.5, 10, 0.2, "SIG")) == [("1", "corner")]  # 45 degrees, at the corner
+    assert run((5, 10.2, 9.5, 10.2, 0.2, "GND")) == []              # not this pad's net
+    # rotated 90: pad 1 sits at (10, 10.5)
+    assert run((10.2, 15, 10.2, 10.5, 0.2, "SIG"), rot=90) == [("1", "corner")]
+    assert run((10, 15, 10, 10.5, 0.2, "SIG"), rot=90) == []
+    # a pour over the pad or a via in it: the track's entry does not matter
+    bad = (5, 10.2, 9.5, 10.2, 0.2, "SIG")
+    pour = ('(zone (net "SIG") (layer "F.Cu") (polygon (pts (xy 8 8) (xy 9.9 8) (xy 9.9 12))) '
+            '(filled_polygon (layer "F.Cu") (pts (xy 8 8) (xy 9.9 8) (xy 9.9 12) (xy 8 12))))')
+    via = '(via (at 9.5 10) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") (net "SIG"))'
+    assert run(bad, extra=[pour]) == [] and run(bad, extra=[via]) == []
