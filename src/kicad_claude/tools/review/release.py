@@ -595,7 +595,8 @@ def register(mcp) -> None:
         out = assembly_review.check_assembly(tree, assembly_sides, min_spacing_mm,
                                              edge_clearance_mm, fiducials_min, tall_mm,
                                              tall_edge_mm, max_height_top_mm,
-                                             max_height_bottom_mm, heights, _dru_text(board))
+                                             max_height_bottom_mm, heights, _dru_text(board),
+                                             project_dir=board.parent)
         out["complexity"] = assembly_review.complexity(tree)
         if dfm_preset:
             from kicad_claude.adapters import dfm
@@ -688,7 +689,8 @@ def register(mcp) -> None:
 
         board = state.get_active_board_path()
         tree = sch_io.parse_file(board)
-        asm = assembly_review.check_assembly(tree, assembly_sides, dru_text=_dru_text(board))
+        asm = assembly_review.check_assembly(tree, assembly_sides, dru_text=_dru_text(board),
+                                             project_dir=board.parent)
         if assembly_sides == "auto":
             # the gate cannot know the assembler: a second SMD side must be confirmed
             both = [f for f in asm["findings"] if f["rule"] == "AS-SIDE"]

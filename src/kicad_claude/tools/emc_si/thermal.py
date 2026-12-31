@@ -11,7 +11,7 @@ Tools (4):
 from __future__ import annotations
 
 import logging
-from typing import Literal
+from typing import Any, Literal
 
 from kicad_claude import state
 from kicad_claude.arg_types import DeratingProfile
@@ -26,6 +26,16 @@ from kicad_claude.adapters import pcb_editor as pcb_ed
 from kicad_claude.adapters import sch_io, thermal_emc
 
 logger = logging.getLogger("kicad-claude.tools.emc_si.thermal")
+
+
+def _heatsink_summary(results: list[dict], ambient_c: float, heatsink: dict) -> dict:
+    power = sum(r["power_w"] for r in results if r.get("on_heatsink"))
+    return {
+        "power_w": round(power, 3),
+        "sink_temp_c": round(ambient_c + power * float(heatsink["r_sa_c_per_w"]), 2),
+        "note": "First-pass estimate: one even sink temperature. A hot part on a thin base, "
+                "or away from the fins, runs hotter than this.",
+    }
 
 
 def register(mcp) -> None:
@@ -134,11 +144,13 @@ def register(mcp) -> None:
     def simulate_thermal_steady_state(
         components: list,
         ambient_c: float = 25.0,
+        heatsink: dict[str, Any] | None = None,
     ) -> dict:
-        """Steady-state junction temperatures. `components`: list of {reference,
-        power_w, r_jc_c_per_w (default 1.0), r_ca_c_per_w (default 50)}.
-        Returns hottest first, warning near or above 85 C. Typical Rth values
-        in help.
+        """Steady-state junction and case temperatures. `components`: list of
+        {reference, power_w, r_jc_c_per_w (default 1.0), r_ca_c_per_w (default
+        50), max_case_c}. `heatsink` shared by several parts: {"r_sa_c_per_w":
+        1.2, "parts": {"R1": 0.3}} (contact resistance of each). Hottest first,
+        warning at 85 C junction or above `max_case_c`. Rth values in help.
 
         Details:
 
@@ -147,6 +159,16 @@ def register(mcp) -> None:
             power_w       : float, dissipation in W
             r_jc_c_per_w  : float (default 1.0) — junction-to-case Rth
             r_ca_c_per_w  : float (default 50)  — case-to-ambient Rth (no heatsink)
+            max_case_c    : float, optional — case limit from the datasheet
+                            (power resistors); replaces the 85 °C junction
+                            check for that part and adds `case_margin_c`
+
+        `heatsink`: parts on one sink heat each other. Sink = ambient + their
+        total power × `r_sa_c_per_w`; each case = sink + own power × contact
+        resistance (pad or grease, plus insulator). Parts on it take no
+        `r_ca_c_per_w`; the others are solved as before. One even sink
+        temperature is assumed: optimistic for a hot part on a thin base or
+        far from the fins, so keep a margin (first-pass estimate).
 
         Common Rth values:
             SMD SOIC-8 free air:    ~120 °C/W
@@ -158,7 +180,8 @@ def register(mcp) -> None:
         Returns sorted list (hottest first) with junction temp + warning when
         approaching/exceeding 85 °C (commercial grade limit).
         """
-        results = thermal_emc.solve_thermal_network(list(components), ambient_c=ambient_c)
+        results = thermal_emc.solve_thermal_network(list(components), ambient_c=ambient_c,
+                                                    heatsink=heatsink)
         # Aggregate stats
         max_t = max((r["junction_temp_c"] for r in results), default=ambient_c)
         total_power = sum(float(c.get("power_w", 0)) for c in components)
@@ -168,6 +191,7 @@ def register(mcp) -> None:
             "total_dissipation_w": round(total_power, 3),
             "max_junction_temp_c": round(max_t, 2),
             "components": results,
+            **({"heatsink": _heatsink_summary(results, ambient_c, heatsink)} if heatsink else {}),
         }
 
     @mcp.tool()

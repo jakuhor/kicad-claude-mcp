@@ -6,7 +6,7 @@
 > review against the parts' datasheets, sourcing, manufacturing outputs,
 > signal-integrity calculations, RF design, and more.
 
-**155 MCP tools in 11 on-demand sets · 1184 tests (1094 fast, 79 acceptance, 11 network) · headless from idea to gerbers**
+**155 MCP tools in 11 on-demand sets · 1187 tests (1096 fast, 80 acceptance, 11 network) · headless from idea to gerbers**
 
 The server edits `.kicad_sch` / `.kicad_pcb` / `.kicad_pro` files directly, in
 KiCAD 10's own formatting — one added wire is a ten-line git diff, not a
@@ -397,6 +397,7 @@ Each step's tools are described below and under *Release*. `<fab>` is a `list_fa
 - **`export_fab_package`** — one-shot: gerbers + drill (PTH/NPTH split) + pos CSV + BOM + 3D render, all under `<project>/fab/`
 - **3D STEP export** — `export(kind="step")` for Fusion 360 / SolidWorks / FreeCAD
 - **3D render** — `export(kind="render")` (PNG, configurable side / quality / rotation)
+- **Parts missing in 3D** — the render, the STEP export and the fab package's render return `without_model`: parts with no 3D model, with a model file that is not found (`${KIPRJMOD}` and project-relative paths resolved), or, for STEP, with a VRML model, which KiCAD's STEP export cannot use; mounting holes, fiducials and test points are left out
 - **SVG per layer** — for documentation
 - **BOM with sourcing fields** — `export(kind="bom")` carries the symbols' MPN / manufacturer / distributor fields
 - **Panelization** — `panelize_board_grid` duplicates the board in a grid with mouse bites for batch fabrication
@@ -405,7 +406,7 @@ Each step's tools are described below and under *Release*. `<fab>` is a `list_fa
 
 - **Signal integrity** — `calc_impedance`: microstrip / stripline (IPC-2141A), differential, and CPWG (conductor-backed CPW, Ghione & Naldi, checked against exact elliptic integrals) impedance from a width, or the width for a target Z₀, for every geometry
 - **Thermal capacity** — `calc_trace_current`: IPC-2152 amps for a width or width for a current; `analyze_pcb_current_capacity` per-net audit identifying the weakest segment
-- **Thermal network** — `simulate_thermal_steady_state`: lumped-element junction temperature solver (Rjc + Rca → Tj)
+- **Thermal network** — `simulate_thermal_steady_state`: lumped-element junction and case temperature solver (Rjc + Rca → Tj). `heatsink={"r_sa_c_per_w": 0.7, "parts": {"R1": 0.3, …}}` puts several parts on one sink, so they heat each other: sink = ambient + total power × Rsa, each case adds its own power × contact resistance (one even sink temperature, optimistic for a hot part on a thin base; the result says so). `max_case_c` per part checks the case instead of an 85 °C junction (power resistors)
 - **Board thermal review** — `analyze_board_thermal`: per-part junction temperature on the active board. Power comes from the `review_part_ratings` model (same `loads`, `rail_voltages`, `efficiency` …), Rθ_JA from the extracted datasheet (a JEDEC test board, used as is) or the package-typical estimate corrected by the thermal vias under the exposed pad (vias on the pad's net in 1.5× its box, drill-weighted against the count recommended for the pad area: good ×0.50, adequate ×0.65, insufficient ×0.80, none ×1.0). Then class-II MLCCs and electrolytics within 10 mm of a part rising ≥ 20 K. Rules:
 
   | Rule | Severity | Meaning |
@@ -740,7 +741,7 @@ kicad-claude-mcp/
 │   ├── indexer/                       # KiCAD library indexing (~10 MB cache)
 │   ├── templates/                     # blank project / sheet / PCB
 │   └── utils/                         # logging, geometry (mm, grid snap), paths
-├── tests/                             # 1094 fast + 79 acceptance + 11 network tests
+├── tests/                             # 1096 fast + 80 acceptance + 11 network tests
 └── docs/open_points.md                # the open-items queue
 ```
 
@@ -769,8 +770,8 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 
 ```bash
 uv run mcp dev server.py                          # MCP Inspector (browser UI)
-uv run pytest -m "not slow and not network" -q    # 1094 fast tests, ~2 min
-uv run pytest -m "slow" -q                        # 79 acceptance tests via kicad-cli (~8 min)
+uv run pytest -m "not slow and not network" -q    # 1096 fast tests, ~2 min
+uv run pytest -m "slow" -q                        # 80 acceptance tests via kicad-cli (~8 min)
 uv run pytest -m "network" -q                     # 11 live distributor / vendor tests
 ```
 

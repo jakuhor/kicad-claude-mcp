@@ -27,11 +27,14 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
+from fnmatch import fnmatchcase
+from pathlib import Path
 
 from kicad_claude.adapters.pcb_editor import get_footprint_reference, iter_footprints
 from kicad_claude.adapters.pcb_geometry import board_outline_loops
 from kicad_claude.adapters.pcb_netlist import pad_to_board_xy
 from kicad_claude.adapters.sch_io import find_child, find_children
+from kicad_claude.utils.kicad_config import expand_uri, path_vars
 
 POLARIZED_RE = re.compile(r"^(D|LED|U|IC|Q|BT)\d|CP|Polarized|Electrolytic|Tantal", re.I)
 CONNECTOR_RE = re.compile(r"^(J|P|CN|X|USB)\d")
@@ -246,7 +249,6 @@ def step_bbox(path: str) -> tuple | None:
     (all CARTESIAN_POINTs: a bounding box, not a solid model). Cached."""
     if path in _BBOX_CACHE:
         return _BBOX_CACHE[path]
-    from pathlib import Path
     p = Path(path)
     if p.suffix.lower() == ".wrl" and p.with_suffix(".step").is_file():
         p = p.with_suffix(".step")
@@ -263,16 +265,60 @@ def step_bbox(path: str) -> tuple | None:
     return bb
 
 
+def model_file(path: str, variables: dict) -> Path | None:
+    """The file a footprint's 3D model path names, as KiCAD looks it up:
+    variables, else relative to the project (`KIPRJMOD`). A `.wrl` that is
+    gone is replaced by the `.step` beside it, as kicad-cli renders it."""
+    p = Path(expand_uri(path, variables) or path)
+    if not p.is_absolute() and variables.get("KIPRJMOD"):
+        p = Path(variables["KIPRJMOD"]) / p
+    if not p.is_file() and p.suffix.lower() == ".wrl":
+        p = p.with_suffix(".step")
+    return p if p.is_file() else None
+
+
+def _has_body(f: dict) -> bool:
+    """Something to see in 3D: not a hole, fiducial, test point or logo."""
+    return bool(f["pads"]) and not f["lib"].startswith(("MountingHole:", "Fiducial:")) \
+        and not re.match(r"(TP|H|MH|FID)\d", f["ref"])
+
+
+def parts_without_model(tree: list, project_dir: Path, step: bool = False,
+                        no_dnp: bool = False, only: str = "") -> dict:
+    """Parts a 3D render (or `step` export) of the board leaves out: `none`,
+    no visible model on the footprint; `file_not_found` {path: references}.
+    A STEP export also skips VRML models (`vrml`). `no_dnp` and `only`
+    (comma-separated wildcards) are the export's own filters."""
+    variables = {**path_vars(), "KIPRJMOD": str(project_dir)}
+    none, lost, vrml = [], defaultdict(list), []
+    wanted = [w.strip() for w in only.split(",") if w.strip()]
+    parts = [f for f in footprints(tree) if _has_body(f)
+             and not (no_dnp and "dnp" in f["attrs"])
+             and (not wanted or any(fnmatchcase(f["ref"], w) for w in wanted))]
+    for f in parts:
+        paths = [m["path"] for m in f["models"]]
+        usable = [p for p in paths if not (step and p.lower().endswith((".wrl", ".wrz")))]
+        if not paths:
+            none.append(f["ref"])
+        elif not usable:
+            vrml.append(f["ref"])
+        elif not any(p.startswith("kicad-embed://") or model_file(p, variables) for p in usable):
+            lost[usable[0]].append(f["ref"])
+    count = len(none) + len(vrml) + sum(len(r) for r in lost.values())
+    return {"count": count, "of_parts": len(parts), **({"none": sorted(none)} if none else {}),
+            **({"file_not_found": {p: sorted(r) for p, r in sorted(lost.items())}} if lost else {}),
+            **({"vrml": sorted(vrml)} if vrml else {})}
+
+
 def model_height(model: dict, variables: dict) -> tuple[float | None, str]:
     """Height above the board of one footprint 3D model (mm), and a status:
     `ok`, `missing` (path does not resolve to a file), `unsupported`
     (not STEP / no STEP next to the WRL), `rotated` (x / y rotation applied
     to the box corners — approximate)."""
-    from kicad_claude.utils.kicad_config import expand_uri
-    path = expand_uri(model["path"], variables) or model["path"]
-    from pathlib import Path
-    p = Path(path)
-    if not p.is_file() and not (p.suffix.lower() == ".wrl" and p.with_suffix(".step").is_file()):
+    if model["path"].startswith("kicad-embed://"):
+        return None, "unsupported"
+    p = model_file(model["path"], variables)
+    if p is None:
         return None, "missing"
     bb = step_bbox(str(p))
     if bb is None:
@@ -617,7 +663,8 @@ def check_assembly(tree: list, assembly_sides: str = "auto", min_spacing_mm: flo
                    tall_mm: float = 5.0, tall_edge_mm: float = 3.0,
                    max_height_top_mm: float | None = None,
                    max_height_bottom_mm: float | None = None,
-                   heights: bool = True, dru_text: str | None = None) -> dict:
+                   heights: bool = True, dru_text: str | None = None,
+                   project_dir: Path | None = None) -> dict:
     fps = footprints(tree)
     findings: list[dict] = []
     fitted = [f for f in fps if "dnp" not in f["attrs"] and "exclude_from_pos_files" not in f["attrs"]]
@@ -723,12 +770,11 @@ def check_assembly(tree: list, assembly_sides: str = "auto", min_spacing_mm: flo
 
     height_rows = []
     if heights:
-        from kicad_claude.utils.kicad_config import path_vars
-        variables = path_vars()
+        variables = {**path_vars(), **({"KIPRJMOD": str(project_dir)} if project_dir else {})}
         missing = defaultdict(list)
         for f in fitted:
             if not f["models"]:
-                if f["pads"] and not re.match(r"(TP|H|MH|FID)\d", f["ref"]):
+                if _has_body(f):
                     findings.append(_f("info", "AS-3D-NONE", f["ref"], "Footprint has no 3D model."))
                 continue
             hs = [model_height(m, variables) for m in f["models"]]

@@ -574,3 +574,30 @@ def test_tools_on_rounded_kicad10_board(tmp_path):
             ("GND", "In1.Cu"), ("GND", "B.Cu"), ("GND_USB", "In1.Cu")}
     finally:
         state.clear_active()
+
+
+def test_parts_on_one_heatsink_heat_each_other():
+    """OP-73: DC load, nine power resistors on one sink, plus a part beside it."""
+    from kicad_claude.tools.emc_si import thermal
+    from mcp.server.fastmcp import FastMCP
+    mcp = FastMCP("t")
+    thermal.register(mcp)
+    parts = [{"reference": f"R{i}", "power_w": 10, "max_case_c": 100} for i in range(1, 10)]
+    sink = {"r_sa_c_per_w": 0.7, "parts": {f"R{i}": 0.3 for i in range(1, 10)}}
+    sink["parts"]["R9"] = 1.5
+    u1 = {"reference": "U1", "power_w": 1, "r_ca_c_per_w": 40}
+    res = _call(mcp, "simulate_thermal_steady_state", components=[*parts, u1], ambient_c=25,
+                heatsink=sink)
+    assert res["heatsink"]["power_w"] == 90 and res["heatsink"]["sink_temp_c"] == 88.0
+    assert "even sink temperature" in res["heatsink"]["note"]
+    got = {c["reference"]: c for c in res["components"]}
+    assert got["R1"]["case_temp_c"] == 91.0 and got["R1"]["case_margin_c"] == 9.0
+    assert got["R1"]["warning"] == ""                     # judged by its case, not Tj 85
+    assert got["R9"]["case_temp_c"] == 103.0 and "case above its limit" in got["R9"]["warning"]
+    assert got["U1"]["case_temp_c"] == 65.0 and got["U1"]["junction_temp_c"] == 66.0
+
+    for bad, why in (({"r_sa_c_per_w": 1}, "needs"), ({"r_sa_c_per_w": 0, "parts": {"R1": 1}}, "positive"),
+                     ({"r_sa_c_per_w": 1, "parts": {"R99": 1}}, "exactly once"),
+                     ({"r_sa_c_per_w": 1, "parts": {"U1": 1}}, "does not apply")):
+        with pytest.raises(ValueError, match=why):
+            _call(mcp, "simulate_thermal_steady_state", components=[*parts, u1], heatsink=bad)

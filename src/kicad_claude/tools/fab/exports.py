@@ -19,7 +19,7 @@ from typing import Any, Literal
 from kicad_claude import state
 from kicad_claude.tools.common import on_board
 from kicad_claude.arg_types import clean
-from kicad_claude.adapters import kicad_cli
+from kicad_claude.adapters import assembly_review, kicad_cli, sch_io
 
 logger = logging.getLogger("kicad-claude.tools.fab.exports")
 
@@ -37,6 +37,13 @@ def _fab_dir(subdir: str | None = None) -> Path:
         base = base / subdir
     base.mkdir(parents=True, exist_ok=True)
     return base
+
+
+def _without_model(**filters) -> dict:
+    """`{"without_model": ...}` when parts of the active board have none."""
+    missing = assembly_review.parts_without_model(
+        sch_io.parse_file(state.get_active_board_path()), state.get_active().path, **filters)
+    return {"without_model": missing} if missing["count"] else {}
 
 
 def register(mcp) -> None:
@@ -184,12 +191,12 @@ def register(mcp) -> None:
             if output_path
             else _fab_dir() / f"{proj.name}-render-{side}.png"
         )
-        return kicad_cli.render_pcb(
+        return {**kicad_cli.render_pcb(
             state.get_active_board_path(), out,
             side=side, width=width, height=height,
             quality=quality, rotate=rotate, perspective=perspective,
             timeout=timeout_seconds,
-        )
+        ), **_without_model()}
 
     def export_step_3d(
         output_path: str | None = None,
@@ -217,7 +224,7 @@ def register(mcp) -> None:
             if output_path
             else _fab_dir() / f"{proj.name}.step"
         )
-        return kicad_cli.export_step(
+        return {**kicad_cli.export_step(
             state.get_active_board_path(), out,
             include_components=include_components,
             include_tracks=include_tracks,
@@ -227,7 +234,8 @@ def register(mcp) -> None:
             no_dnp=no_dnp,
             component_filter=component_filter,
             timeout=timeout_seconds,
-        )
+        ), **(_without_model(step=True, no_dnp=no_dnp, only=component_filter or "")
+              if include_components else {})}
 
     def export_pcb_svg(
         output_dir: str | None = None,
@@ -294,6 +302,10 @@ def register(mcp) -> None:
           - step: include_components [true], include_tracks, include_zones,
             include_silkscreen, include_soldermask, no_dnp [all false],
             component_filter (wildcards, "U*,R1").
+            render and step return `without_model`: the parts missing from
+            the picture or file, with no 3D model (`none`), a model file that
+            is not found (`file_not_found`), or, for step, a VRML model
+            (`vrml`). Mounting holes, fiducials and test points are left out.
           - svg: layers (copper, silk, mask, Edge.Cuts), fit_page_to_board
             [true], black_and_white [false].
 
@@ -383,10 +395,10 @@ def register(mcp) -> None:
         # Render (optional)
         if include_render:
             try:
-                results["steps"]["render"] = kicad_cli.render_pcb(
+                results["steps"]["render"] = {**kicad_cli.render_pcb(
                     state.get_active_board_path(), base / f"{proj.name}-top.png",
                     side="top", timeout=timeout_seconds,
-                )
+                ), **_without_model()}
             except kicad_cli.KicadCliError as e:
                 results["steps"]["render"] = {"error": str(e)}
         if include_svg:

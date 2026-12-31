@@ -240,3 +240,60 @@ def test_export_rejects_an_option_its_kind_does_not_take():
     fn = mcp._tool_manager.get_tool("export").fn
     with pytest.raises(ValueError, match=r"unknown option\(s\) \['layers'\].*accepted"):
         fn(kind="drill", options={"layers": "F.Cu"})
+
+
+# ===== Parts without a 3D model (OP-74) =================================== #
+
+
+def _model_board(tmp_path):
+    from kicad_claude.adapters import sch_io
+    (tmp_path / "lib").mkdir()
+    for name in ("own.step", "rel.step", "old.wrl", "gone_wrl.step"):
+        (tmp_path / "lib" / name).write_text("x")
+
+    def fp(ref, model="", lib="L:P", attr="smd"):
+        m = f'(model "{model}" (offset (xyz 0 0 0)))' if model else ""
+        return (f'(footprint "{lib}" (layer "F.Cu") (at 5 5) (property "Reference" "{ref}") '
+                f'(attr {attr}) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")) {m})')
+    p = tmp_path / "m.kicad_pcb"
+    p.write_text('(kicad_pcb (version 20260206) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+                 + " ".join([
+                     fp("U1", "${KIPRJMOD}/lib/own.step"), fp("U2", "lib/rel.step"),
+                     fp("U3", "kicad-embed://a.step"), fp("U4", "lib/old.wrl"),
+                     fp("U5", "lib/gone_wrl.wrl"), fp("R1"), fp("R2", attr="smd dnp"),
+                     fp("C1", "${NOPE}/x.step"), fp("C2", "${NOPE}/x.step"),
+                     fp("H1"), fp("X9", lib="Fiducial:Fiducial_1mm"),
+                     fp("X8", lib="MountingHole:MountingHole_3.2mm")]) + ")", encoding="utf-8")
+    return sch_io.parse_file(p)
+
+
+def test_parts_without_model(tmp_path):
+    from kicad_claude.adapters.assembly_review import check_assembly, parts_without_model
+    tree = _model_board(tmp_path)
+    lost = {"${NOPE}/x.step": ["C1", "C2"]}
+    assert parts_without_model(tree, tmp_path) == {
+        "count": 4, "of_parts": 9, "none": ["R1", "R2"], "file_not_found": lost}
+    assert parts_without_model(tree, tmp_path, step=True, no_dnp=True) == {
+        "count": 5, "of_parts": 8, "none": ["R1"], "file_not_found": lost, "vrml": ["U4", "U5"]}
+    assert parts_without_model(tree, tmp_path, only="U1, R*")["none"] == ["R1", "R2"]
+    # a model under ${KIPRJMOD} was reported as missing
+    found = [f["message"] for f in check_assembly(tree, project_dir=tmp_path)["findings"]
+             if f["rule"] == "AS-3D-MISSING"]
+    assert len(found) == 1 and "${NOPE}" in found[0]
+
+
+@pytest.mark.slow
+def test_render_and_step_name_the_parts_they_miss(tiny_board):
+    from kicad_claude.adapters import sch_io
+    path = state.get_active_board_path()
+    tree = sch_io.parse_file(path)
+    for f in sch_io.find_children(tree, "footprint"):
+        if "R2" in str(f):
+            f[:] = [n for n in f if sch_io.head_of(n) != "model"]
+    sch_io.write_file(path, tree)
+    r = tiny_board["call"]("export", kind="render", options={"width": 200, "height": 150})
+    assert r["without_model"] == {"count": 1, "of_parts": 2, "none": ["R2"]}
+    r = tiny_board["call"]("export", kind="step")
+    assert r["without_model"]["none"] == ["R2"]
+    r = tiny_board["call"]("export", kind="step", options={"component_filter": "R1"})
+    assert "without_model" not in r

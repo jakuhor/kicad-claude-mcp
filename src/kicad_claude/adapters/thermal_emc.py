@@ -23,9 +23,32 @@ from typing import Iterable
 # --------------------------------------------------------------------------- #
 
 
+def _solve_heatsink(components: list[dict], ambient_c: float,
+                    heatsink: dict) -> tuple[dict[str, float], float]:
+    """({reference: contact resistance}, sink temperature)."""
+    if set(heatsink) != {"r_sa_c_per_w", "parts"} or not heatsink["parts"]:
+        raise ValueError('heatsink needs {"r_sa_c_per_w": sink to ambient, "parts": '
+                         '{reference: contact resistance}}')
+    r_sa = float(heatsink["r_sa_c_per_w"])
+    contact = {ref: float(r) for ref, r in heatsink["parts"].items()}
+    if r_sa <= 0 or min(contact.values()) < 0:
+        raise ValueError("heatsink resistances must be positive")
+    refs = [c.get("reference") for c in components]
+    for ref in contact:
+        if refs.count(ref) != 1:
+            raise ValueError(f"heatsink part {ref!r} must be in components exactly once")
+    both = [c["reference"] for c in components
+            if c.get("reference") in contact and "r_ca_c_per_w" in c]
+    if both:
+        raise ValueError(f"{', '.join(both)}: r_ca_c_per_w does not apply on the heatsink; drop it")
+    power = sum(float(c.get("power_w", 0)) for c in components if c.get("reference") in contact)
+    return contact, ambient_c + power * r_sa
+
+
 def solve_thermal_network(
     components: list[dict],
     ambient_c: float = 25.0,
+    heatsink: dict | None = None,
 ) -> list[dict]:
     """Solve junction temperatures for a list of components.
 
@@ -36,31 +59,47 @@ def solve_thermal_network(
                           (defaults to 1.0 if missing)
         - r_ca_c_per_w  : float, case-to-ambient thermal resistance (°C/W)
                           (defaults to 50.0 if missing — typical SMD without heatsink)
+        - max_case_c    : float, optional case limit; the warning then compares
+                          the case with it instead of the junction with 85 °C
+
+    `heatsink`: {"r_sa_c_per_w": sink to ambient, "parts": {reference: contact
+    resistance case to sink}}. Its parts share one sink temperature, ambient +
+    their total power × r_sa, and each case adds its own power × contact.
 
     Total resistance = R_jc + R_ca; junction temp = ambient + power × R_total.
 
-    No coupling between components (each treated independently). For
+    No coupling between components off the heatsink. For
     PCB-spreader analysis, lump the spreader into R_ca and reduce its
     value (e.g. 20 °C/W with copper pour).
     """
     out = []
+    contact, t_sink = _solve_heatsink(components, ambient_c, heatsink) if heatsink else ({}, 0.0)
     for comp in components:
         ref = comp.get("reference", "?")
         power = float(comp.get("power_w", 0))
         r_jc = float(comp.get("r_jc_c_per_w", 1.0))
-        r_ca = float(comp.get("r_ca_c_per_w", 50.0))
-        r_total = r_jc + r_ca
-        delta_t = power * r_total
-        t_junction = ambient_c + delta_t
+        limit = comp.get("max_case_c")
+        if ref in contact:
+            t_case = t_sink + power * contact[ref]
+            path = {"r_cs_c_per_w": contact[ref], "on_heatsink": True}
+        else:
+            r_ca = float(comp.get("r_ca_c_per_w", 50.0))
+            t_case = ambient_c + power * r_ca
+            path = {"r_ca_c_per_w": r_ca, "r_total_c_per_w": round(r_jc + r_ca, 2)}
+        t_junction = t_case + power * r_jc
         out.append({
             "reference": ref,
             "power_w": power,
             "r_jc_c_per_w": r_jc,
-            "r_ca_c_per_w": r_ca,
-            "r_total_c_per_w": round(r_total, 2),
-            "delta_t_c": round(delta_t, 2),
+            **path,
+            "delta_t_c": round(t_junction - ambient_c, 2),
+            "case_temp_c": round(t_case, 2),
             "junction_temp_c": round(t_junction, 2),
-            "warning": "" if t_junction < 85 else (
+            **({"max_case_c": float(limit), "case_margin_c": round(float(limit) - t_case, 2)}
+               if limit is not None else {}),
+            "warning": (
+                f"case above its limit ({float(limit):g}°C)" if t_case > float(limit) else ""
+            ) if limit is not None else "" if t_junction < 85 else (
                 "approaching commercial-grade limit (85°C)"
                 if t_junction < 105 else
                 "exceeds commercial limit; needs heatsink or layout change"
