@@ -361,6 +361,7 @@ RAW_WRITERS_ALLOWED = {
     "adapters/design_diff.py",        # git snapshots into a temp folder
     "adapters/digikey.py",            # OAuth token cache
     "adapters/kicad_python.py",       # pad map handed to KiCAD's Python
+    "adapters/parts3d.py",            # part bodies for the HTML page
     "adapters/project_page.py",       # HTML page and its data files, never a KiCAD file
     "adapters/render2d.py",           # PNG renders
     "adapters/spice_auto.py",         # generated SPICE decks

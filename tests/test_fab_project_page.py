@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 
 import pytest
+import sexpdata
 
 from kicad_claude import state
-from kicad_claude.adapters import kicad_python, project_page, sch_io
+from kicad_claude.adapters import kicad_python, parts3d, project_page, sch_io
 from kicad_claude.templates.blank import write_blank_project
 from kicad_claude.tools.fab import project_page as tool
 from kicad_claude.utils.kicad_paths import find_kicad_cli
@@ -33,7 +35,8 @@ BOARD = ('(kicad_pcb (version 20260206) (generator "pcbnew") (general (thickness
          '(33 "B.Fab" user)) '
          '(gr_rect (start 0 0) (end 40 20) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts")) '
          '(gr_text "HI" (at 20 3) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))) '
-         + _fp("R1", 10) + _fp("R2", 30, "B.Cu")
+         + _fp("R1", 10, extra='(model "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step" '
+               '(offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))') + _fp("R2", 30, "B.Cu")
          + '(segment (start 10.8 10) (end 20 10) (width 0.25) (layer "F.Cu") (net "B")) '
          '(arc (start 20 10) (mid 22.929 11.213) (end 24.142 14.142) (width 0.25) (layer "In1.Cu") (net "B")) '
          '(via (at 20 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "B")) '
@@ -65,8 +68,9 @@ def test_page_export_counts_staleness_and_the_edited_index(page):
     out = Path(r["out_dir"])
     assert proj.pcb_path.read_bytes() == before
     assert r["counts"] == {"layout": {"parts": 2, "tracks": 2, "vias": 1, "pads": 4},
-                           "schematic": {"pages": 1}}
-    assert r["index_created"] and r["status"] == {"layout": "up to date", "schematic": "up to date"}
+                           "schematic": {"pages": 1},
+                           "3d": {"with_model": 1, "simplified": ["R2"], "plain_box": ["R2"]}}
+    assert r["index_created"] and set(r["status"].values()) == {"up to date"}
     assert "1 zones have no fill" in r["warnings"][0]
 
     text = (out / "viewer" / "board.js").read_text(encoding="utf-8")
@@ -78,6 +82,12 @@ def test_page_export_counts_staleness_and_the_edited_index(page):
     assert max(abs(((t[1] - 2000) ** 2 + (t[2] - 1414) ** 2) ** 0.5 - 414) for t in arc) < 2
     assert len(arc) > 3 and arc[0][1:3] == [2000, 1000] and arc[-1][3:5] == [2414, 1414]
     assert b["silk"][0] and b["silk"][1]                       # both sides, text included
+    text = (out / "viewer" / "parts3d.js").read_text(encoding="utf-8")
+    p3 = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    m = p3["inst"][0][2]                                       # R1 at (10, 10), on top
+    assert {i[0] for i in p3["inst"]} == {"R1"} and m[12] == pytest.approx(10, abs=0.1)
+    assert m[14] == pytest.approx(10, abs=0.1) and 1.5 < m[13] < 1.8
+    assert p3["subst"] == [["R2", "box R2", 30.0, 10.0, 0.0, 1]] and p3["t"] == 1.6
     pdf = (out / "viewer" / "schematic.pdf").read_bytes()
     assert pdf.startswith(b"%PDF") and b"/JavaScript" not in pdf
     for f in out.rglob("*"):                                   # nothing about this computer
@@ -93,11 +103,15 @@ def test_page_export_counts_staleness_and_the_edited_index(page):
     sch_io.write_file(proj.pcb_path, tree)
     data = (out / "viewer" / "board.js").read_bytes()
     r = export(check_only=True)
-    assert r["status"] == {"layout": "out of date", "schematic": "up to date"}
-    assert r["out_of_date"] == ["layout"] and (out / "viewer" / "board.js").read_bytes() == data
-    r = export(sections=["layout"])
+    assert r["status"] == {"layout": "out of date", "schematic": "up to date", "3d": "out of date"}
+    assert r["out_of_date"] == ["layout", "3d"] and (out / "viewer" / "board.js").read_bytes() == data
+    shape = {"R_06": [{"up": [1, 0, 2], "at": [0, 0]}]}
+    r = export(sections=["3d"], shapes=shape)                  # brings the layout along
     assert not r["index_created"] and index.read_text(encoding="utf-8") == "<p>mine</p>"
-    assert r["status"] == {"layout": "up to date", "schematic": "up to date"}
+    assert set(r["status"].values()) == {"up to date"} and "plain_box" not in r["counts"]["3d"]
+    assert any("no 3D view" in w for w in r["warnings"])
+    export(sections=["3d"])                                    # the shapes are remembered
+    assert '"shapes":{"R_06":' in (out / "viewer" / "parts3d.js").read_text(encoding="utf-8")
 
 
 def test_a_lost_track_or_a_foreign_folder_writes_nothing(page, monkeypatch):
@@ -135,3 +149,60 @@ def test_starter_page_puts_board_text_in_as_text():
     page = project_page.TEMPLATE.read_text(encoding="utf-8")
     assert "innerHTML" not in page and "document.write" not in page
     assert page.count("__NAME__") == 2
+
+
+def _glb(nodes, mesh, data):
+    gltf = json.dumps({"scenes": [{"nodes": [0]}], "nodes": nodes, "meshes": [mesh],
+                       "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}],
+                       "bufferViews": [{"byteOffset": 0, "byteStride": 16, "byteLength": 48},
+                                       {"byteOffset": 48, "byteLength": 6}],
+                       "accessors": [
+                           {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": 3},
+                           {"bufferView": 1, "componentType": 5123, "type": "SCALAR", "count": 3}]})
+    gltf += " " * (-len(gltf) % 4)
+    return (struct.pack("<4sIII4s", b"glTF", 2, 0, len(gltf), b"JSON") + gltf.encode()
+            + struct.pack("<I4s", len(data), b"BIN\0") + data)
+
+
+def test_glb_places_a_mesh_through_its_parent_nodes():
+    # a triangle in metres, 16-byte stride; its part is turned a quarter about y
+    data = b"".join(struct.pack("<4f", *p, 9) for p in ((0, 0, 0), (0.1, 0, 0), (0, 0, 0.002)))
+    data += struct.pack("<3H", 0, 1, 2)
+    raw = _glb([{"name": "board", "translation": [0.01, 0, 0], "children": [1]},
+                {"name": "R1", "rotation": [0, 0.5 ** 0.5, 0, 0.5 ** 0.5], "children": [2]},
+                {"name": "body", "mesh": 0, "translation": [0.001, 0, 0]}],
+               {"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0},
+                               {"attributes": {"POSITION": 0}}]}, data)
+    got = parts3d.read_glb(raw, {"R1"})
+    (ref, mesh, m), = got["inst"]
+    assert (ref, mesh) == ("R1", 0) and m[12:15] == pytest.approx([10, 0, -1])
+    assert got["mats"] == [[1, 0, 0], parts3d.GREY]
+    red, bare = got["meshes"][0]
+    assert red[0] == 0 and bare[0] == 1                        # no colour: the grey
+    import base64
+    xyz = struct.unpack("<9h", base64.b64decode(red[1]))
+    assert [round(v * red[4], 2) for v in xyz] == [0, 0, 0, 100, 0, 0, 0, 0, 2]
+    assert parts3d.read_glb(raw, {"R9"})["inst"] == []
+
+
+def test_a_part_without_a_model_gets_a_box_or_the_given_shape():
+    fab = '(fp_rect (start -1 -2) (end 3 1) (stroke (width 0.1) (type solid)) (layer "{}.Fab"))'
+    tree = sexpdata.loads(
+        "(kicad_pcb " + _fp("U1", 10, extra=fab.format("F")) + _fp("U2", 20, "B.Cu", fab.format("B"))
+        + _fp("TP1", 25) + _fp("R3", 30).replace("(attr smd)", "(attr smd dnp)")
+        + _fp("R4", 35) + ")")
+    used, rows, plain = parts3d._substitutes(tree, {"R4"}, {})
+    assert plain == ["U1", "U2"] and [(r[0], r[5]) for r in rows] == [("U1", 0), ("U2", 1)]
+    assert used["box U1"][0]["box"][:4] == [-1, 3, -2, 1]
+    assert used["box U2"][0]["box"][:4] == [-1, 3, -1, 2]      # stored mirrored on the back
+    shapes = {"R_": [{"up": [1, 0, 1], "at": [0, 0]}], "U2": [{"box": [0, 1, 0, 1, 0, 1]}]}
+    used, rows, plain = parts3d._substitutes(tree, {"R4"}, shapes)
+    assert not plain and [r[1] for r in rows] == ["R_", "U2"]  # the reference wins
+
+
+@pytest.mark.parametrize("prim", [
+    {}, {"box": [0, 1]}, {"up": [1, 0, 1]}, {"cyl": [1, 0, "x"], "at": [0, 0]},
+    {"box": [0, 1, 0, 1, 0, 1], "c": "red"}, {"box": [0, 1, 0, 1, 0, 1], "size": 3}])
+def test_a_wrong_shape_is_refused(prim):
+    with pytest.raises(ValueError, match="shapes"):
+        parts3d.check_shapes({"U1": [prim]})

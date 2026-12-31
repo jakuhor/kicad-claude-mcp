@@ -40,6 +40,7 @@ section{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding-top:12
 .view canvas{position:absolute;inset:0;width:100%;height:100%;transform-origin:0 0}
 .view .msg{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:20px;color:#444}
 .view iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+#b3d{background:#c4cad1;aspect-ratio:1.8}
 #pcb{background:#0c1218;aspect-ratio:1.6} #pcb .msg{color:#c9d2dc}
 .tip{position:absolute;z-index:2;pointer-events:none;background:#fff;color:#17202b;font:.82rem var(--mono);padding:4px 8px;border-radius:4px;max-width:260px}
 .pcb-row{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
@@ -57,7 +58,7 @@ section{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding-top:12
     <h1>__NAME__</h1>
     <p id="about"><!-- What the board does, in two sentences. --></p>
   </header>
-  <nav class="toc" aria-label="Sections"><a href="#schematic">Schematic</a><a href="#layout">PCB layout</a></nav>
+  <nav class="toc" aria-label="Sections"><a href="#schematic">Schematic</a><a href="#layout">PCB layout</a><a href="#board3d">3D view</a></nav>
 
   <!-- Project sections (function model, block diagram, ...) go here, each with its link in the nav above. -->
 
@@ -76,16 +77,23 @@ section{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding-top:12
       <div class="info" id="pcbinfo" aria-live="polite"></div>
     </div>
   </section>
+
+  <section id="board3d" hidden>
+    <div><h2>3D view</h2><p><span data-date="board3d"></span> Drag to turn, right-drag or two fingers to move; the wheel zooms after a click. Point at a part for its name. <span id="b3dnote"></span> Colours are only illustrative.</p></div>
+    <div class="bar"><button class="btn" type="button" data-look="angle">Angled</button><button class="btn" type="button" data-look="front">Front edge</button><button class="btn" type="button" data-look="top">Top</button><button class="btn" type="button" data-look="bottom">Bottom</button><button class="btn" type="button" data-view="b3d" data-do="in">Zoom in</button><button class="btn" type="button" data-view="b3d" data-do="out">Zoom out</button><button class="btn" type="button" data-view="b3d" data-do="full">Full screen</button></div>
+    <div class="view" id="b3d" tabindex="0" role="application" aria-label="3D view of the board. Arrow keys turn, plus and minus zoom, 0 resets."><div class="msg">Loading the 3D view…</div><div id="b3dtip" class="tip" hidden></div></div>
+  </section>
 </div>
 
 <script src="viewer/page.js"></script>
 <script src="viewer/board.js"></script>
+<script src="viewer/parts3d.js"></script>
 <script>
 "use strict";
 /* ---------- sections that were exported, with their dates ---------- */
-const DONE = typeof PAGE === "undefined" ? {schematic:{}, layout:{}} : PAGE.sections;   // page.js missing: show the viewers' own messages
-for (const id of ["schematic", "layout"]){
-  const s = DONE[id];
+const DONE = typeof PAGE === "undefined" ? {schematic:{}, layout:{}, "3d":{}} : PAGE.sections;   // page.js missing: show the viewers' own messages
+for (const [id, key] of [["schematic", "schematic"], ["layout", "layout"], ["board3d", "3d"]]){
+  const s = DONE[key];
   document.getElementById(id).hidden = !s;
   document.querySelector(`.toc a[href="#${id}"]`).hidden = !s;
   if (s?.date) document.querySelector(`[data-date="${id}"]`).textContent = `State of ${s.date}.`;
@@ -288,7 +296,137 @@ function startLayout(){
   window.pcbTest = {pz, hit, choose, sel, on, X0, Y0, W, H, parts, pads};   // for the page check
   el.dataset.ready = 1;
 }
-if (DONE.layout) startLayout();
+
+/* ---------- 3D view: board faces painted from viewer/board.js, part bodies from viewer/parts3d.js ---------- */
+async function start3D(){
+  const el = document.getElementById("b3d"), msg = el.querySelector(".msg"), tip = document.getElementById("b3dtip");
+  try {
+    if (typeof PARTS3D === "undefined" || typeof BOARD === "undefined") throw new Error("viewer data missing");
+    await load("https://cdnjs.cloudflare.com/ajax/libs/three.js/0.147.0/three.min.js");
+    await load("https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js");
+  } catch (e){ msg.textContent = "The 3D data could not be loaded. Reload the page to try again."; console.error(e); return; }
+  let gl; try { gl = new THREE.WebGLRenderer({antialias:true, alpha:true}); } catch { msg.textContent = "This browser has no WebGL, so the 3D view cannot be shown."; return; }
+  const B = BOARD, P = PARTS3D, T = P.t, LAST = B.layers.length - 1, scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(28, 2, 1, 5000);
+  const col = c => new THREE.Color(c).convertSRGBToLinear(), mat = (c, o) => new THREE.MeshStandardMaterial({color:c, roughness:.55, ...o});
+  gl.outputEncoding = THREE.sRGBEncoding; gl.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  const abs = f => { const o = []; let x = 0, y = 0; for (let i = 0; i < f.length; i += 2) o.push([x += f[i], y += f[i+1]]); return o; };
+  if (P.subst.length) document.getElementById("b3dnote").textContent = `Plain shapes, because no 3D model is installed: ${P.subst.map(s => s[0]).sort((a, b) => a.localeCompare(b, "en", {numeric:true})).join(", ")}.`;
+
+  // scene axes in mm: x as in KiCad, z = KiCad y, y = up, board bottom at 0
+  const edge = B.edge.map(abs), all = edge.flat(), lim = k => all.reduce(([a, b], q) => [Math.min(a, q[k]), Math.max(b, q[k])], [Infinity, -Infinity]);
+  const [X0, X1] = lim(0), [Y0, Y1] = lim(1), W = X1 - X0, H = Y1 - Y0;
+  const probe = document.createElement("canvas").getContext("2d"), path = poly => { const p = new Path2D(); poly.forEach(([x,y],i) => i ? p.lineTo(x,y) : p.moveTo(x,y)); p.closePath(); return p; };
+  const paths = edge.map(path), within = (p, x, y) => probe.isPointInPath(p, x, y);
+  // an outline inside another one is a cutout
+  const outer = edge.map((e, i) => paths.findIndex((p, j) => j !== i && within(p, ...e[0])));
+  const toPath = (poly, Kind) => new Kind(poly.map(([x,y]) => new THREE.Vector2(x/100, y/100)));
+  const shapes = edge.map((e, i) => outer[i] < 0 ? toPath(e, THREE.Shape) : null);
+  edge.forEach((e, i) => { if (outer[i] >= 0) shapes[outer[i]]?.holes.push(toPath(e, THREE.Path)); });
+  const drawn = [];                                                             // drills cut through; the others are painted
+  for (const {5:[x,y,w,h,a]} of B.pads){
+    if (Math.min(w, h) < 50) continue;                                          // under 0.5 mm: thermal vias
+    const r = Math.max(w, h)/2 + 5, i = paths.findIndex((p, k) => outer[k] < 0 && within(p, x, y));
+    const round = [...Array(8).keys()].map(k => [x + r*Math.cos(k*Math.PI/4), y + r*Math.sin(k*Math.PI/4)]);
+    if (i < 0 || !round.every(q => within(paths[i], ...q) && !paths.some((p, k) => outer[k] === i && within(p, ...q)))) continue;
+    if (drawn.some(d => Math.hypot(d[0] - x, d[1] - y) < d[2] + r)) continue;     // overlapping holes break the triangulation
+    drawn.push([x, y, r]); shapes[i].holes.push(new THREE.Path().absellipse(x/100, y/100, w/200, h/200, 0, 2*Math.PI, false, -a*Math.PI/180));
+  }
+  const solid = shapes.filter(Boolean);
+  function face(back){
+    const l = back ? LAST : 0, c = document.createElement("canvas"), side = Math.min(4096, gl.capabilities.maxTextureSize), k = side/Math.max(W, H);
+    c.width = Math.max(1, Math.round(W*k)); c.height = Math.max(1, Math.round(H*k));
+    const g = c.getContext("2d"); g.setTransform(k, 0, 0, k, -X0*k, -Y0*k); g.lineCap = "round";
+    const fill = (list, s) => { g.fillStyle = s; g.beginPath(); for (const p of list) abs(p).forEach(([x,y],i) => i ? g.lineTo(x,y) : g.moveTo(x,y)); g.fill("evenodd"); };
+    const dot = (x, y, d, s) => { g.fillStyle = s; g.beginPath(); g.arc(x, y, d/2, 0, 7); g.fill(); };
+    g.fillStyle = "#0d4a2b"; g.fillRect(X0, Y0, W, H);
+    for (const [zl,,p] of B.zones) if (zl === l) fill(p, "#176238");
+    g.strokeStyle = "#1f7343"; for (const t of B.tracks) if (t[0] === l){ g.lineWidth = t[5]; g.beginPath(); g.moveTo(t[1],t[2]); g.lineTo(t[3],t[4]); g.stroke(); }
+    for (const [x,y,d,h] of B.vias){ dot(x, y, d, "#1f7343"); dot(x, y, h, "#0f3f26"); }
+    for (const [,,,ls,p] of B.pads) if (ls.includes(l)) fill(p, "#cfc9b4");
+    for (const {5:[x,y,w,h]} of B.pads) if (w && !drawn.some(d => d[0] === x && d[1] === y)) dot(x, y, Math.min(w, h), "#2a2f2c");
+    for (const p of B.silk[back ? 1 : 0]) fill([p], "#eef0ec");
+    const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = gl.capabilities.getMaxAnisotropy();
+    const geo = new THREE.ShapeGeometry(solid, 24), p = geo.attributes.position, uv = geo.attributes.uv;
+    for (let i = 0; i < p.count; i++) uv.setXY(i, (p.getX(i)*100 - X0)/W, 1 - (p.getY(i)*100 - Y0)/H);
+    const m = new THREE.Mesh(geo, mat("#fff", {map:t, side:back ? THREE.FrontSide : THREE.BackSide})); m.rotation.x = Math.PI/2; m.position.y = back ? 0 : T; scene.add(m);
+  }
+  const body = new THREE.Mesh(new THREE.ExtrudeGeometry(solid, {depth:T, bevelEnabled:false, curveSegments:24}), [new THREE.MeshBasicMaterial({visible:false}), mat(col("#a9a468"))]);
+  body.rotation.x = Math.PI/2; body.position.y = T; scene.add(body);
+
+  const parts = new THREE.Group(); scene.add(parts);
+  const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer, mats = P.mats.map(c => mat(new THREE.Color(...c), {side:THREE.DoubleSide}));
+  const meshes = {}; for (const [id, list] of Object.entries(P.meshes)) meshes[id] = list.map(([m, v, ix, wide, step]) => {
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(Float32Array.from(new Int16Array(bytes(v)), q => q*step), 3));
+    geo.setIndex(new THREE.BufferAttribute(wide ? new Uint32Array(bytes(ix)) : new Uint16Array(bytes(ix)), 1)); geo.computeVertexNormals(); return [geo, mats[m]];
+  });
+  for (const [ref, id, m] of P.inst) for (const [geo, mt] of meshes[id]){ const o = new THREE.Mesh(geo, mt); o.name = ref; o.matrixAutoUpdate = false; o.matrix.fromArray(m); parts.add(o); }
+  for (const [ref, kind, x, y, a, back] of P.subst){
+    const grp = new THREE.Group(), turn = new THREE.Group(); grp.position.set(x, back ? 0 : T, y); grp.rotation.y = a*Math.PI/180; parts.add(grp);
+    grp.add(turn); if (back) turn.rotation.x = Math.PI;                            // a flipped part hangs upside down, y mirrored
+    for (const s of P.shapes[kind]){
+      let geo;
+      if (s.box){ const [a0,a1,f0,f1,z0,z1] = s.box; geo = new THREE.BoxGeometry(a1-a0, z1-z0, f1-f0).translate((a0+a1)/2, (z0+z1)/2, (f0+f1)/2); }
+      else {
+        const [r, a0, a1] = s.cyl || s.up; geo = new THREE.CylinderGeometry(r, r, a1-a0, 48).translate(0, (a0+a1)/2, 0);
+        if (s.clip){ const p = geo.attributes.position, c = v => Math.max(-s.clip, Math.min(s.clip, v)); for (let i = 0; i < p.count; i++) p.setXYZ(i, c(p.getX(i)), p.getY(i), c(p.getZ(i))); geo = geo.toNonIndexed(); geo.computeVertexNormals(); }
+        if (s.cyl) geo.rotateX(Math.PI/2).translate(s.at[0], s.at[1], 0); else geo.translate(s.at[0], 0, s.at[1]);
+      }
+      const o = new THREE.Mesh(geo, mat(col(s.c || "#17181a"))); o.name = ref; turn.add(o);
+    }
+  }
+
+  scene.add(new THREE.HemisphereLight("#ffffff", "#8d949c", .75));
+  for (const [x,y,z,i] of [[-60,90,80,.55],[90,40,-50,.25]]){ const d = new THREE.DirectionalLight("#fff", i); d.position.set(x,y,z); cam.add(d); } scene.add(cam);
+  scene.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(body).union(new THREE.Box3().setFromObject(parts)), mid = bounds.getCenter(new THREE.Vector3()), size = bounds.getSize(new THREE.Vector3()).length();
+
+  // drawn only when something changes
+  let raf = 0; const redraw = () => { raf ||= requestAnimationFrame(() => { raf = 0; gl.render(scene, cam); }); };
+  const ctl = new THREE.OrbitControls(cam, gl.domElement);
+  ctl.minDistance = size*.08; ctl.maxDistance = size*6; ctl.enableZoom = false; ctl.addEventListener("change", redraw);
+  const DIR = {angle:[-.45,.75,1], front:[0,.12,1], top:[0,1,.0001], bottom:[0,-1,.0001]}; let now = "angle";
+  function look(name){                                                          // near enough that every corner fits
+    now = name; const d = new THREE.Vector3(...DIR[name]).normalize(), right = new THREE.Vector3(0,1,0).cross(d).normalize(), up = d.clone().cross(right), tan = Math.tan(cam.fov*Math.PI/360);
+    let far = 0; for (const x of [bounds.min.x, bounds.max.x]) for (const y of [bounds.min.y, bounds.max.y]) for (const z of [bounds.min.z, bounds.max.z]){
+      const q = new THREE.Vector3(x, y, z).sub(mid); far = Math.max(far, q.dot(d) + Math.max(Math.abs(q.dot(right))/(tan*cam.aspect), Math.abs(q.dot(up))/tan)); }
+    ctl.target.copy(mid); cam.position.copy(mid).addScaledVector(d, far*1.06); ctl.update(); redraw();
+  }
+  const turn = (az, pol) => { const s = new THREE.Spherical().setFromVector3(cam.position.clone().sub(ctl.target)); s.theta += az; s.phi += pol; s.makeSafe(); cam.position.setFromSpherical(s).add(ctl.target); ctl.update(); redraw(); };
+  const zoom = f => { const v = cam.position.clone().sub(ctl.target); v.setLength(Math.max(ctl.minDistance, Math.min(ctl.maxDistance, v.length()/f))); cam.position.copy(ctl.target).add(v); ctl.update(); redraw(); };
+  document.querySelectorAll("[data-look]").forEach(b => b.onclick = () => look(b.dataset.look));
+  wireButtons("b3d", {zoom, fit:() => look("angle")}, el);
+  // the page keeps its own scrolling until the viewer is clicked; touch always works the view
+  el.addEventListener("pointerdown", e => { el.focus({preventScroll:true}); if (e.pointerType === "touch") ctl.enableZoom = true; }, true);
+  el.addEventListener("focus", () => ctl.enableZoom = true); el.addEventListener("blur", () => ctl.enableZoom = false);
+  el.addEventListener("keydown", e => {
+    const m = {ArrowLeft:[-.15,0], ArrowRight:[.15,0], ArrowUp:[0,-.12], ArrowDown:[0,.12]}[e.key];
+    if (m) turn(...m); else if (e.key === "+" || e.key === "=") zoom(1.3); else if (e.key === "-") zoom(1/1.3);
+    else if (e.key === "0") look("angle"); else if (e.key === "Escape") el.blur(); else return;
+    e.preventDefault();
+  });
+  const ray = new THREE.Raycaster();
+  const pick = (x, y) => { ray.setFromCamera({x:x/el.clientWidth*2 - 1, y:1 - y/el.clientHeight*2}, cam); const h = ray.intersectObjects([parts, body], true)[0]; return h && h.object.name; };
+  const show = e => {
+    const r = el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, name = pick(x, y), q = name && B.parts.find(p => p.r === name); tip.hidden = !q; if (!q) return;
+    tip.textContent = `${q.r} · ${q.v}`; tip.style.left = Math.min(x + 14, el.clientWidth - tip.offsetWidth - 6) + "px"; tip.style.top = Math.min(y + 14, el.clientHeight - tip.offsetHeight - 6) + "px";
+  };
+  let down = null;
+  el.addEventListener("pointermove", e => { if (e.buttons) tip.hidden = true; else show(e); });
+  el.addEventListener("pointerdown", e => down = [e.clientX, e.clientY]); el.addEventListener("pointerup", e => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) show(e); });
+  el.addEventListener("pointerleave", e => { if (e.pointerType !== "touch") tip.hidden = true; });
+
+  face(false); face(true); msg.remove(); el.prepend(gl.domElement);
+  let aspect = 0; new ResizeObserver(() => { const w = el.clientWidth, h = el.clientHeight; if (!w) return; gl.setSize(w, h, false); cam.aspect = w/h; cam.updateProjectionMatrix(); if (Math.abs(cam.aspect - aspect) > .01){ aspect = cam.aspect; look(now); } else redraw(); }).observe(el);
+  window.b3dTest = {look, pick, cam, parts, gl, redraw, scene, T, bounds};       // for the page check
+  el.dataset.ready = 1;
+}
+(async () => {
+  // one more try for a data file that a poor connection dropped
+  if (DONE.layout && typeof BOARD === "undefined") await load("viewer/board.js?again").catch(() => {});
+  if (DONE["3d"] && typeof PARTS3D === "undefined") await load("viewer/parts3d.js?again").catch(() => {});
+  if (DONE.layout) startLayout();
+  if (DONE["3d"]) start3D();
+})();
 </script>
 </body>
 </html>

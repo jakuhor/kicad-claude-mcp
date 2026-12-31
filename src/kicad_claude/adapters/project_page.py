@@ -3,6 +3,7 @@
 `export_sections` writes, next to an `index.html` that belongs to the user:
 
     viewer/board.js        `const BOARD = {...}`: outline, copper, silkscreen
+    viewer/parts3d.js      `const PARTS3D = {...}`: part bodies, see `parts3d`
     viewer/schematic.pdf   every sheet, without KiCad's embedded JavaScript
     viewer/page.js         `const PAGE = {...}`: name, dates, and a hash of the
                            source of each section, for `out_of_date`
@@ -23,10 +24,10 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
-from kicad_claude.adapters import kicad_cli, kicad_python, sch_editor, sch_io
+from kicad_claude.adapters import kicad_cli, kicad_python, parts3d, sch_editor, sch_io
 
-SECTIONS = ("layout", "schematic")
-FILES = {"layout": "board.js", "schematic": "schematic.pdf"}
+SECTIONS = ("layout", "schematic", "3d")
+FILES = {"layout": "board.js", "schematic": "schematic.pdf", "3d": "parts3d.js"}
 FORMAT = 1                      # raise when a data file changes shape: old exports turn stale
 PART_FIELDS = ("Reference", "Value", "Footprint", "MPN", "Manufacturer", "LCSC")
 TEMPLATE = Path(__file__).resolve().parent.parent / "data" / "project_page" / "index.html"
@@ -142,7 +143,7 @@ def _hash(paths: list[Path], root: Path) -> str:
 
 
 def _sources(section: str, sch: Path, pcb: Path) -> list[Path]:
-    return [pcb] if section == "layout" else sch_editor.hierarchy_sch_paths(sch)
+    return sch_editor.hierarchy_sch_paths(sch) if section == "schematic" else [pcb]
 
 
 def read_record(out_dir: Path) -> dict | None:
@@ -207,8 +208,14 @@ def _schematic_pdf(sch: Path, out: Path, timeout: float) -> dict:
 
 
 def export_sections(out_dir: Path, sch: Path, pcb: Path, name: str,
-                    sections: list[str], timeout: float = 120.0) -> dict:
-    """Write the data files of `sections`, and `index.html` when there is none."""
+                    sections: list[str], shapes: dict | None = None,
+                    timeout: float = 120.0) -> dict:
+    """Write the data files of `sections`, and `index.html` when there is none.
+    `shapes` (see `parts3d.check_shapes`) are kept in the record for later runs."""
+    if shapes is not None:
+        parts3d.check_shapes(shapes)
+    if "3d" in sections and "layout" not in sections:
+        sections = ["layout", *sections]       # the 3D view paints the board from board.js
     viewer, index = out_dir / "viewer", out_dir / "index.html"
     record = read_record(out_dir)
     if record is None:
@@ -223,8 +230,14 @@ def export_sections(out_dir: Path, sch: Path, pcb: Path, name: str,
     viewer.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".tmp-", dir=viewer) as tmp:
         for s in sections:
-            make = _board_js if s == "layout" else _schematic_pdf
-            counts[s] = make(pcb if s == "layout" else sch, Path(tmp) / FILES[s], timeout)
+            target = Path(tmp) / FILES[s]
+            if s == "3d":
+                record["shapes"] = record.get("shapes", {}) if shapes is None else shapes
+                counts[s] = parts3d.export(pcb, sch_io.parse_file(pcb), target,
+                                           record["shapes"], timeout)
+            else:
+                counts[s] = (_board_js(pcb, target, timeout) if s == "layout"
+                             else _schematic_pdf(sch, target, timeout))
         for s in sections:                    # all exports worked: now replace
             os.replace(Path(tmp) / FILES[s], viewer / FILES[s])
             record["sections"][s] = {"date": date.today().isoformat(), "source": sources[s],
@@ -238,5 +251,6 @@ def export_sections(out_dir: Path, sch: Path, pcb: Path, name: str,
     if created:
         index.write_text(TEMPLATE.read_text(encoding="utf-8").replace("__NAME__", html.escape(name)),
                          encoding="utf-8", newline="\n")
-    return {"counts": counts, "index_created": created,
+    old_page = "3d" in sections and "viewer/parts3d.js" not in index.read_text(encoding="utf-8")
+    return {"counts": counts, "index_created": created, "index_without_3d": old_page,
             "files": {f.name: f.stat().st_size for f in sorted(viewer.iterdir()) if f.is_file()}}
