@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from kicad_claude.adapters.sch_io import sym
+from kicad_claude.adapters.sch_io import find_child, find_children, sym
 
 MAX_COPPER_LAYERS = 32  # KiCAD's hard cap; we usually limit to 12 in practice
 TARGET_BOARD_THICKNESS_MM = 1.6
@@ -170,4 +170,56 @@ def build_stackup_block(n: int) -> list:
 
     out.append([sym("copper_finish"), "None"])
     out.append([sym("dielectric_constraints"), sym("no")])
+    return out
+
+
+def trace_stackup(tree: list, layer: str) -> dict:
+    """What lies around a trace on `layer`, from the board's stackup, in mm.
+
+    `copper_mm`, `below` and `above` (`{layer, height_mm, er}`: the dielectric to
+    the next copper layer; an outer layer has only `below`, toward the inside)
+    and `mask` (`{thickness_mm, er}`, None without one; `er` may be None).
+    """
+    setup = find_child(tree, "setup")
+    stackup = find_child(setup, "stackup") if setup else None
+    if not stackup:
+        raise ValueError("the board has no stackup: set it in KiCAD (Board Setup, Physical Stackup) "
+                         "or pass dielectric_height_mm")
+
+    def numbers(node: list, key: str) -> list[float]:      # one per dielectric sublayer
+        return [float(v[1]) for v in find_children(node, key)]
+
+    seq = find_children(stackup, "layer")
+    kinds = [str((find_child(n, "type") or ["", ""])[1]) for n in seq]
+    copper = [i for i, k in enumerate(kinds) if k == "copper"]
+    at = next((i for i in copper if seq[i][1] == layer), None)
+    if at is None:
+        raise ValueError(f"{layer!r} is not a copper layer of the stackup: {[seq[i][1] for i in copper]}")
+
+    def dielectric(other: int) -> dict:
+        height = capacity = 0.0
+        for n in seq[min(at, other) + 1:max(at, other)]:
+            thick, er = numbers(n, "thickness"), numbers(n, "epsilon_r")
+            if len(er) != len(thick) or min(thick + er, default=0) <= 0:
+                raise ValueError(f"stackup layer {n[1]!r} has no thickness or no epsilon_r")
+            height += sum(thick)
+            capacity += sum(t / e for t, e in zip(thick, er))
+        if not height:
+            raise ValueError(f"the stackup has no dielectric beside {layer}")
+        return {"layer": seq[other][1], "height_mm": round(height, 6), "er": height / capacity}
+
+    k = copper.index(at)
+    thick = numbers(seq[at], "thickness")
+    if not thick or thick[0] <= 0:
+        raise ValueError(f"stackup layer {layer!r} has no thickness")
+    beside = [dielectric(copper[j]) for j in (k + 1, k - 1) if 0 <= j < len(copper)]
+    out = {"copper_mm": thick[0], "below": beside[0], "above": None, "mask": None}
+    if k in (0, len(copper) - 1):
+        name = "Top Solder Mask" if k == 0 else "Bottom Solder Mask"
+        mask = next((n for n, kind in zip(seq, kinds) if kind == name), None)
+        if mask:
+            out["mask"] = {"thickness_mm": next(iter(numbers(mask, "thickness")), None),
+                           "er": next(iter(numbers(mask, "epsilon_r")), None)}
+    else:
+        out["above"] = beside[1]
     return out

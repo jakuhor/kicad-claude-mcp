@@ -31,7 +31,9 @@ SET_BUDGET = {  # ~5-10 % above the sizes after the v2.0 merges (2026-11-11)
     # A5 source_ohm / inrush_limit_a (measured +481, + 5 %)
     # OP-30: review_part_ratings vref / rth_ja (measured 9928, + 0.2 %)
     "review": 9950,
-    "emc_si": 8940,  # +1140: OP-17 B3 analyze_board_thermal (measured 1085, + 5 %)
+    # emc_si +1140: OP-17 B3 analyze_board_thermal (measured 1085, + 5 %)
+    # +590: OP-76 calc_impedance field method, stackup, mask, pour (measured 9072, + 5 %)
+    "emc_si": 9530,
     "sim": 2800, "datasheets": 3300,
     # sourcing +470: OP-40 search_distributors, OP-42 qty / boards (measured 5977, + 5 %)
     "sourcing": 6270,

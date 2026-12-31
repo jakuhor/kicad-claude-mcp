@@ -6,7 +6,7 @@
 > review against the parts' datasheets, sourcing, manufacturing outputs,
 > signal-integrity calculations, RF design, and more.
 
-**156 MCP tools in 11 on-demand sets · 1211 tests (1118 fast, 82 acceptance, 11 network) · headless from idea to gerbers**
+**156 MCP tools in 11 on-demand sets · 1231 tests (1138 fast, 82 acceptance, 11 network) · headless from idea to gerbers**
 
 The server edits `.kicad_sch` / `.kicad_pcb` / `.kicad_pro` files directly, in
 KiCAD 10's own formatting — one added wire is a ten-line git diff, not a
@@ -405,7 +405,7 @@ Each step's tools are described below and under *Release*. `<fab>` is a `list_fa
 
 ### Engineering analysis
 
-- **Signal integrity** — `calc_impedance`: microstrip / stripline (IPC-2141A), differential, and CPWG (conductor-backed CPW, Ghione & Naldi, checked against exact elliptic integrals) impedance from a width, or the width for a target Z₀, for every geometry
+- **Signal integrity** — `calc_impedance`: microstrip / stripline (IPC-2141A), differential, and CPWG (conductor-backed CPW, Ghione & Naldi, checked against exact elliptic integrals) impedance from a width, or the width for a target Z₀, for every geometry. Without a height it takes dielectric, εr, copper and mask of `layer` from the board stackup and names the reference layer it assumed. `method="field"` calculates the field of the cross section instead (seconds): solder mask, a ground pour beside a pair (`pour_gap_mm`), traces off centre between their planes; it returns the grid and an error estimate from two grids (within 0.4 % of Hammerstad-Jensen for microstrip and of the exact stripline and coupled-pair values). It stays an estimate; the fab's own calculator decides
 - **Thermal capacity** — `calc_trace_current`: IPC-2152 amps for a width or width for a current; `analyze_pcb_current_capacity` per-net audit identifying the weakest segment
 - **Thermal network** — `simulate_thermal_steady_state`: lumped-element junction and case temperature solver (Rjc + Rca → Tj). `heatsink={"r_sa_c_per_w": 0.7, "parts": {"R1": 0.3, …}}` puts several parts on one sink, so they heat each other: sink = ambient + total power × Rsa, each case adds its own power × contact resistance (one even sink temperature, optimistic for a hot part on a thin base; the result says so). `max_case_c` per part checks the case instead of an 85 °C junction (power resistors)
 - **Board thermal review** — `analyze_board_thermal`: per-part junction temperature on the active board. Power comes from the `review_part_ratings` model (same `loads`, `rail_voltages`, `efficiency` …), Rθ_JA from the extracted datasheet (a JEDEC test board, used as is) or the package-typical estimate corrected by the thermal vias under the exposed pad (vias on the pad's net in 1.5× its box, drill-weighted against the count recommended for the pad area: good ×0.50, adequate ×0.65, insufficient ×0.80, none ×1.0). Then class-II MLCCs and electrolytics within 10 mm of a part rising ≥ 20 K. Rules:
@@ -729,6 +729,7 @@ kicad-claude-mcp/
 │   │   ├── datasheet_fetch.py         # PDF download with fallback
 │   │   ├── digikey.py / mouser.py / farnell.py / tme.py / jlcpcb.py / lcsc.py   # sourcing clients
 │   │   ├── electrical_calc.py         # impedance + IPC-2152 formulas
+│   │   ├── field_solver.py            # 2D field calculation of trace impedance
 │   │   ├── thermal_emc.py             # closed-form thermal/EMC math
 │   │   ├── panelization.py            # tree duplication + translation
 │   │   ├── library_create.py          # symbol/footprint synthesis
@@ -743,7 +744,7 @@ kicad-claude-mcp/
 │   ├── templates/                     # blank project / sheet / PCB
 │   └── utils/                         # logging, geometry (mm, grid snap), paths
 ├── skills/project-page/               # plugin skill: SKILL.md, scripts/check_page.py (browser check)
-├── tests/                             # 1118 fast + 82 acceptance + 11 network tests
+├── tests/                             # 1138 fast + 82 acceptance + 11 network tests
 └── docs/open_points.md                # the open-items queue
 ```
 
@@ -772,7 +773,7 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 
 ```bash
 uv run mcp dev server.py                          # MCP Inspector (browser UI)
-uv run pytest -m "not slow and not network" -q    # 1118 fast tests, ~2 min
+uv run pytest -m "not slow and not network" -q    # 1138 fast tests, ~2 min
 uv run pytest -m "slow" -q                        # 81 acceptance tests via kicad-cli (~8 min)
 uv run pytest -m "network" -q                     # 11 live distributor / vendor tests
 ```
