@@ -7,6 +7,7 @@ Tools:
     what_if           — change part values / DNP and see what the reviews say
     audit_lifecycle   — lifecycle / stock of every MPN at the distributors
     review_assembly   — assembly checks + schematic <-> PCB cross-verify
+    check_panel_fit   — how the parts at one board edge meet a wall or front panel
     fab_release_gate  — one FAB-READY / NOT FAB-READY verdict with the blockers
 """
 
@@ -17,7 +18,7 @@ import logging
 import re
 import tempfile
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from kicad_claude import state
 from kicad_claude.arg_types import Source, clean
@@ -28,6 +29,7 @@ from kicad_claude.adapters import (
     design_diff,
     gerber_review,
     kicad_cli,
+    panel_fit,
     power_review,
     project_settings,
     sch_io,
@@ -613,6 +615,55 @@ def register(mcp) -> None:
             nl = power_review.parse_netlist(project_netlist(netlist_path))
             out["cross_verify"] = assembly_review.cross_verify(tree, nl)
         return out
+
+    @mcp.tool()
+    @on_board
+    def check_panel_fit(
+        edge: Literal["left", "right", "top", "bottom"],
+        wall_mm: float,
+        wall_gap_mm: float = 0.0,
+        parts: dict[str, dict[str, Any]] | None = None,
+    ) -> dict:
+        """How the parts at one board edge fit a wall or front panel: reach past
+        the board edge and wall, height, spacing to neighbours, LEDs and labels
+        that a flange or body covers. Sizes come from the 3D models;
+        `parts` adds what they lack (flange, housing), with its `source`.
+        `wall_mm`: wall thickness; `wall_gap_mm`: board edge to the wall's
+        inside face.
+
+        Details:
+
+        `parts`: {reference: {...}}, in mm from the footprint's origin:
+          - front_mm: origin to the foremost point, toward the wall
+          - width_mm: body width along the wall; offset_mm: its centre from the
+            origin, along the wall (+ is + x or + y of the board)
+          - height_mm: top above the board's upper face
+          - flange_mm: [width along the wall, height]; axis_mm: its centre above
+            the board's upper face
+          - source: required with any dimension (drawing, datasheet, measured)
+          - on: for a housing or bezel that is no footprint, the reference of the
+            part it sits around: {"NMC-C": {"on": "J1", "flange_mm": [31.4,
+            16.15], "axis_mm": 1.68, "source": "ST-NMC-C"}}
+        A value given replaces the one from the model.
+
+        `edge` is the side of the board as KiCAD shows it. The wall is flat and
+        its place counts from the outermost board edge; past_board_edge_mm counts
+        from the outline at the part itself, so a cutout is seen. Positive is
+        outside, negative is behind. A part belongs to the edge when its body
+        reaches within 1 mm of the outline there, or when it is in `parts`.
+
+        `spacing`: next neighbours; flange_gap_mm compares flanges, and bodies
+        that reach the wall. `leds`: every LED up to 25 mm behind the wall and
+        what covers it; a connector with its own light pipes is reported too.
+        Labels are board texts on silkscreen under a body, not reference texts.
+        `findings` kinds: missing, overlap, led_covered, label_covered.
+
+        Bodies are boxes around the 3D models, so a round or stepped part looks
+        larger than it is. A model can be wrong or simplified: a trial fit with
+        real parts is still needed. DNP parts have no model here.
+        """
+        pcb = state.get_active_board_path()
+        return panel_fit.check(pcb, sch_io.parse_file(pcb), edge, wall_mm, wall_gap_mm, parts or {})
 
     @mcp.tool()
 

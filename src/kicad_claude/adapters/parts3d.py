@@ -193,20 +193,26 @@ def _substitutes(tree: list, have: set[str], shapes: dict) -> tuple[dict, list, 
     return used, rows, sorted(plain)
 
 
-def export(pcb: Path, tree: list, out: Path, shapes: dict, timeout: float) -> dict:
-    """Write parts3d.js; returns what the caller should tell the user."""
-    glb = out.with_suffix(".glb")
-    kicad_cli._run(["pcb", "export", "glb", "-f", "--no-board-body", "--no-dnp",
-                    "--subst-models", "-o", str(glb), str(pcb)], timeout=timeout)
-    fps = assembly_review.footprints(tree)
-    # a board whose parts have no model at all gives no file
-    parts = read_glb(glb.read_bytes(), {f["ref"] for f in fps}) if glb.is_file() else {
-        "mats": [GREY], "inst": [], "meshes": {}}
-    have = {i[0] for i in parts["inst"]}
-    used, rows, plain = _substitutes(tree, have, shapes)
+def load(pcb: Path, tree: list, glb: Path, timeout: float, only: list[str] | None = None) -> dict:
+    """t, mats, meshes and inst (see the module text) of the board's parts, or of `only` some."""
+    kicad_cli._run(["pcb", "export", "glb", "-f", "--no-board-body", "--no-dnp", "--subst-models",
+                    *(["--component-filter", ",".join(only)] if only else []),
+                    "-o", str(glb), str(pcb)], timeout=timeout)
+    refs = {f["ref"] for f in assembly_review.footprints(tree)}
     general = find_child(tree, "general")
     thickness = find_child(general, "thickness") if general else None
-    parts = {"t": float(thickness[1]) if thickness else 1.6, **parts, "shapes": used, "subst": rows}
+    # a board whose parts have no model at all gives no file
+    return {"t": float(thickness[1]) if thickness else 1.6, **(
+        read_glb(glb.read_bytes(), refs) if glb.is_file() else {"mats": [GREY], "inst": [], "meshes": {}})}
+
+
+def export(pcb: Path, tree: list, out: Path, shapes: dict, timeout: float) -> dict:
+    """Write parts3d.js; returns what the caller should tell the user."""
+    parts = load(pcb, tree, out.with_suffix(".glb"), timeout)
+    fps = assembly_review.footprints(tree)
+    have = {i[0] for i in parts["inst"]}
+    used, rows, plain = _substitutes(tree, have, shapes)
+    parts = {**parts, "shapes": used, "subst": rows}
     out.write_text("const PARTS3D = " + json.dumps(parts, separators=(",", ":")) + ";\n",
                    encoding="utf-8", newline="\n")
     own: dict[str, list[str]] = {}

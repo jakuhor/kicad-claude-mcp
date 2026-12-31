@@ -1,12 +1,12 @@
 # kicad-claude-mcp
 
 > Design KiCAD PCBs from natural language. An MCP server that gives Claude
-> Code (or any MCP client) **156 tools**, loaded in groups on demand, to drive a complete PCB workflow —
+> Code (or any MCP client) **157 tools**, loaded in groups on demand, to drive a complete PCB workflow —
 > schematic capture, library management, PCB layout, autorouting, design
 > review against the parts' datasheets, sourcing, manufacturing outputs,
 > signal-integrity calculations, RF design, and more.
 
-**156 MCP tools in 11 on-demand sets · 1231 tests (1138 fast, 82 acceptance, 11 network) · headless from idea to gerbers**
+**157 MCP tools in 11 on-demand sets · 1246 tests (1152 fast, 83 acceptance, 11 network) · headless from idea to gerbers**
 
 The server edits `.kicad_sch` / `.kicad_pcb` / `.kicad_pro` files directly, in
 KiCAD 10's own formatting — one added wire is a ten-line git diff, not a
@@ -186,7 +186,7 @@ all sets together about 20k, against 36.6k before the rework).
 | `pcb` | board edit (batch `edit_board`) and query, layers, zones, diff pairs, meanders, multi-board, autorouting, RF stitching |
 | `rules` | design rules, fab presets, net classes, custom DRC rules |
 | `library` | library index and search, symbol and footprint creation |
-| `review` | connectivity, circuits, part ratings, power tree, what-if, design diff, lifecycle, assembly, release gate |
+| `review` | connectivity, circuits, part ratings, power tree, what-if, design diff, lifecycle, assembly, panel fit, release gate |
 | `emc_si` | EMC pre-compliance, return paths, crosstalk, ground coverage, impedance and current calculators, thermal |
 | `sim` | SPICE export, ngspice / LTspice runs, subcircuit simulation |
 | `datasheets` | datasheet download, extraction cache, specs |
@@ -487,6 +487,7 @@ Runs on the board's real filled copper: every zone's filled polygons are rasteri
 - **`diff_designs`** — two revisions of the active project (`git:<ref>`, a folder, or the working tree; git refs go to a temporary folder, read-only). Schematic, from KiCAD's netlists: parts added / removed, Value / Footprint / lib / DNP / field changes, net renames, pins moved to another net, nets added / removed. PCB: footprints added / removed / moved / rotated / flipped / re-footprinted, routing changes per net (length, segments), vias, zones per net and layer, board size.
 - **`what_if`** — `changes={"R7": "120k", "C42": {"dnp": true}}` re-runs `analyze_power_tree`, `review_connectivity`, the divider / RC checks, (with a simulator) the LC / π ladders and (with `emc=True`) the netlist-driven `analyze_emc` groups on the unchanged copper, on a changed copy of the netlist (no file touched): regulator Vout and enable changes, rail voltages, divider outputs, RC corners, filter peaking and attenuation at the `fsw` harmonics, switcher radiation margins, and the findings that appear or disappear.
 - **`audit_lifecycle`** — every schematic MPN at DigiKey / Mouser / element14-Farnell (exact match; `jlcpcb` adds JLC stock): lifecycle (DigiKey `ProductStatus` + Discontinued / EndOfLife, Mouser `LifecycleStatus` + `SuggestedReplacement`, Farnell `productStatus`) and stock. `LC-EOL` (error; includes Farnell `NO_LONGER_MANUFACTURED`), `LC-NRND`, `LC-RESTRICTED`, `LC-STOCK` (warnings), `LC-SINGLE`, `LC-NOTFOUND`, `LC-DIST-DROP` (info: a distributor stopped stocking it, `NO_LONGER_STOCKED`). End-of-life and NRND parts get `alternatives`: each source's suggested replacement, then the MPN's family stem searched at the queried sources (same manufacturer, same package token, not EOL / NRND), each with source, stock and lifecycle — candidates to check, never replaced automatically. Temperature grade per part — operating range from the extracted datasheet (`recommended.T_A`, else `T_J`), else the distributor's operating-temperature field, classified commercial / industrial / extended / automotive / military; with `temp_range_c=[-40, 85]` a part that does not cover it is `LC-TEMP` (warning) and parts without a range are listed in one `LC-TEMP-NODATA` (info).
+- **`check_panel_fit`** — the parts at one board edge against a wall or front panel: how far each body reaches past the board edge (its own, so a cutout counts), the wall's inside and its outside; height above and below the board; pitch and gaps between neighbours; LEDs behind a flange or body and silkscreen texts under a part. Bodies come from KiCAD's 3D export; `parts` adds what the models lack (flange, nut, a housing that is no footprint), each with its `source`. Parts without a model are named in `findings`. The result is as good as the models and dimensions: do a trial fit with real parts
 - **`review_assembly`** — real (also non-convex) courtyard outlines that overlap (`AS-CRTYD-OVERLAP`; touching is fine) or sit closer than `min_spacing_mm` (`AS-CRTYD-SPACING`), courtyards beyond or near the board edge (`AS-EDGE`, info for connectors), no courtyard (`AS-NO-CRTYD`), SMD parts on a side the assembler will not populate (`assembly_sides` top / bottom / both, `AS-SIDE` error; the default `auto` takes the board's own sides and notes a second reflow side as `AS-SIDE` info), through-hole parts (`AS-THT`), fiducials per populated side (`AS-FIDUCIAL`), test-point coverage with the supply rails that have no test point (`AS-TESTPOINT`, info), 0201 / 0402 passives with one pad joined solid to a pour (pad, footprint or zone setting, the pad centre in the fill) or on a via in pad that lands in its net's pour on another layer, and the other on a track (`AS-TOMBSTONE`, warning) or a thermal relief (info), or track widths differing > 3× (info); thermal reliefs on both pads are the remedy and are not reported, and a `zone_connection` rule in the board's `.kicad_dru` is stated, not evaluated; per-side passive orientation as data (`orientation`, no finding: pick-and-place takes any angle), SMD pads a same-net track enters at a corner or skims along an edge, with the point to enter at (`AS-PAD-ENTRY`, warning; `pad_entry`; round, custom and exposed pads, pads joined to a pour or carrying a via, and centred tracks as wide as the pad are not judged), polarized parts with no silkscreen of their own (`AS-SILK-POLARITY`) or no asymmetric mark at pad 1 — a silk point near pad 1 whose point reflection through the pads' centre has no counterpart: pin-1 dot, cathode bar, chamfer (`AS-PIN1-MARK`); parts standing in the straight run (5 mm or more, a minimum spanning tree over the net's parts) of a supply net — VIN, +24V, LED_24V, VBUS, … — with no pad on it, a floorplan that splits the power path (`AS-POWER-PATH`, info); part heights from each footprint's 3D STEP model (offset / scale / rotation applied; `KICAD{N}_3DMODEL_DIR` resolved): tall parts near the edge (`AS-TALL-EDGE`), parts above `max_height_top_mm` / `max_height_bottom_mm` (`AS-HEIGHT`, enclosure clearance), model paths that do not resolve (`AS-3D-MISSING`), no model (`AS-3D-NONE`) — heights are the model's, not the fitted part's datasheet; and schematic ↔ PCB cross-verify: parts on one side only (`XV-MISSING` / `XV-EXTRA`), symbol pins without a pad of that number (`XV-PADS`, error), Value / Footprint / MPN differing between schematic and board (`XV-FIELD`). With `dfm_preset` (a `list_fab_presets` name) the copper is checked against what that fab can build — DRC checks the project's own rules, this checks the fab's — with a 0–100 `dfm_score` (−10 per error, −3 per warning, capped per rule) and its deductions: `DFM-TRACK`, `DFM-SPACING` (two nets' tracks / pads / vias on one layer), `DFM-DRILL`, `DFM-VIA`, `DFM-RING` (via ring below (min via diameter − min drill) / 2), `DFM-EDGE` (copper to Edge.Cuts) — errors; `DFM-VIA-IN-PAD` (not exposed pads), `DFM-SILK` (silkscreen over a pad), `DFM-MASK` (mask web between pads below the preset's `min_solder_mask_bridge` or the board's `solder_mask_min_width`; listed as not checked otherwise) — warnings. Zones are left to DRC. Always returned: `complexity` — placements, unique parts, sides, THT, fine pitch (< 0.5 mm) and BGA / exposed-pad parts, smallest passive, DNP count, and a 0–100 score with its factors (package mix, unique parts above 15, both sides, THT with SMD, fine pitch / BGA).
 - **`diff_bom`** — the BOM of two revisions (`git:<ref>`, a folder, or the working tree): designators added / removed, Value / Footprint / MPN / Manufacturer / LCSC / distributor numbers / DNP / exclude-from-BOM changes (`extra_fields` for more), quantity changes per BOM line (MPN, or value + footprint), MPNs new or gone.
 - **`export_fab_bom`** — assembly BOM + CPL in the fab's columns: `jlcpcb` (`Comment, Designator, Footprint, LCSC Part #`; `FB-NO-LCSC`) or `pcbway` (`Item #, Designator, Qty, Manufacturer, Mfg Part #, Description / Value, Package/Footprint, Type, Your Instructions / Notes`; `FB-NO-MPN`, `FB-NO-MFR`), CPL `Designator, Mid X, Mid Y, Layer, Rotation` from `kicad-cli pcb export pos`. DNP, excluded-from-BOM, test points, holes, fiducials and `exclude_refs` (consigned parts) are left out. Rotation offsets: `rotation_offsets={"^SOT-23": 180}` (footprint regex) or a `JLCPCB Rotation Offset` / `Rotation Offset` symbol field — no fab table is assumed.
@@ -686,7 +687,7 @@ kicad-claude-mcp/
 │   │   ├── pcb/                       # layout.py (board edit/query, removal, diff pairs, multi-board), routing.py (Freerouting), rf.py
 │   │   ├── rules.py                   # design rules, net classes, fab presets, DRU
 │   │   ├── library/                   # index.py (index_libraries, search_*), create.py (create_symbol, create_footprint)
-│   │   ├── review/                    # design.py (power tree, connectivity, circuits, ratings), release.py (gerbers, diff, what_if, lifecycle, assembly, gate)
+│   │   ├── review/                    # design.py (power tree, connectivity, circuits, ratings), release.py (gerbers, diff, what_if, lifecycle, assembly, panel fit, gate)
 │   │   ├── emc_si/                    # emc.py (analyze_emc + heuristics), signal_integrity.py (calc_impedance, crosstalk, return path), thermal.py (incl. analyze_board_thermal)
 │   │   ├── sim.py                     # SPICE netlist, run_spice, simulate_subcircuits
 │   │   ├── datasheets.py              # sync_datasheets, extraction task / save / specs
@@ -729,6 +730,7 @@ kicad-claude-mcp/
 │   │   ├── datasheet_fetch.py         # PDF download with fallback
 │   │   ├── digikey.py / mouser.py / farnell.py / tme.py / jlcpcb.py / lcsc.py   # sourcing clients
 │   │   ├── electrical_calc.py         # impedance + IPC-2152 formulas
+│   │   ├── panel_fit.py               # parts at a board edge against a wall or panel
 │   │   ├── field_solver.py            # 2D field calculation of trace impedance
 │   │   ├── thermal_emc.py             # closed-form thermal/EMC math
 │   │   ├── panelization.py            # tree duplication + translation
@@ -744,7 +746,7 @@ kicad-claude-mcp/
 │   ├── templates/                     # blank project / sheet / PCB
 │   └── utils/                         # logging, geometry (mm, grid snap), paths
 ├── skills/project-page/               # plugin skill: SKILL.md, scripts/check_page.py (browser check)
-├── tests/                             # 1138 fast + 82 acceptance + 11 network tests
+├── tests/                             # 1152 fast + 83 acceptance + 11 network tests
 └── docs/open_points.md                # the open-items queue
 ```
 
@@ -773,7 +775,7 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 
 ```bash
 uv run mcp dev server.py                          # MCP Inspector (browser UI)
-uv run pytest -m "not slow and not network" -q    # 1138 fast tests, ~2 min
+uv run pytest -m "not slow and not network" -q    # 1152 fast tests, ~2 min
 uv run pytest -m "slow" -q                        # 81 acceptance tests via kicad-cli (~8 min)
 uv run pytest -m "network" -q                     # 11 live distributor / vendor tests
 ```

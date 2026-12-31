@@ -30,7 +30,8 @@ SET_BUDGET = {  # ~5-10 % above the sizes after the v2.0 merges (2026-11-11)
     # review +505: OP-17 A7 derating_profile x2, A3 i2c_mode / i2c_bus_capacitance_pf,
     # A5 source_ohm / inrush_limit_a (measured +481, + 5 %)
     # OP-30: review_part_ratings vref / rth_ja (measured 9928, + 0.2 %)
-    "review": 9950,
+    # +1000: OP-77 check_panel_fit (measured 10729, + 2 %)
+    "review": 10950,
     # emc_si +1140: OP-17 B3 analyze_board_thermal (measured 1085, + 5 %)
     # +590: OP-76 calc_impedance field method, stackup, mask, pour (measured 9072, + 5 %)
     "emc_si": 9530,
