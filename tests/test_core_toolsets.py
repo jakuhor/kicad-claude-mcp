@@ -39,7 +39,8 @@ SET_BUDGET = {  # ~5-10 % above the sizes after the v2.0 merges (2026-11-11)
     # sourcing +470: OP-40 search_distributors, OP-42 qty / boards (measured 5977, + 5 %)
     "sourcing": 6270,
     # fab +920: OP-75 export_project_page (measured 3348, + 5 %)
-    "fab": 3520,
+    # +1200: OP-77 export_fit_model (measured 4496, + 5 %)
+    "fab": 4720,
 }
 
 

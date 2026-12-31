@@ -193,16 +193,20 @@ def _substitutes(tree: list, have: set[str], shapes: dict) -> tuple[dict, list, 
     return used, rows, sorted(plain)
 
 
+def thickness(tree: list) -> float:
+    general = find_child(tree, "general")
+    t = find_child(general, "thickness") if general else None
+    return float(t[1]) if t else 1.6
+
+
 def load(pcb: Path, tree: list, glb: Path, timeout: float, only: list[str] | None = None) -> dict:
     """t, mats, meshes and inst (see the module text) of the board's parts, or of `only` some."""
     kicad_cli._run(["pcb", "export", "glb", "-f", "--no-board-body", "--no-dnp", "--subst-models",
                     *(["--component-filter", ",".join(only)] if only else []),
                     "-o", str(glb), str(pcb)], timeout=timeout)
     refs = {f["ref"] for f in assembly_review.footprints(tree)}
-    general = find_child(tree, "general")
-    thickness = find_child(general, "thickness") if general else None
     # a board whose parts have no model at all gives no file
-    return {"t": float(thickness[1]) if thickness else 1.6, **(
+    return {"t": thickness(tree), **(
         read_glb(glb.read_bytes(), refs) if glb.is_file() else {"mats": [GREY], "inst": [], "meshes": {}})}
 
 

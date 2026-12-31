@@ -1,12 +1,12 @@
 # kicad-claude-mcp
 
 > Design KiCAD PCBs from natural language. An MCP server that gives Claude
-> Code (or any MCP client) **157 tools**, loaded in groups on demand, to drive a complete PCB workflow —
+> Code (or any MCP client) **158 tools**, loaded in groups on demand, to drive a complete PCB workflow —
 > schematic capture, library management, PCB layout, autorouting, design
 > review against the parts' datasheets, sourcing, manufacturing outputs,
 > signal-integrity calculations, RF design, and more.
 
-**157 MCP tools in 11 on-demand sets · 1246 tests (1152 fast, 83 acceptance, 11 network) · headless from idea to gerbers**
+**158 MCP tools in 11 on-demand sets · 1261 tests (1162 fast, 88 acceptance, 11 network) · headless from idea to gerbers**
 
 The server edits `.kicad_sch` / `.kicad_pcb` / `.kicad_pro` files directly, in
 KiCAD 10's own formatting — one added wire is a ten-line git diff, not a
@@ -191,7 +191,7 @@ all sets together about 20k, against 36.6k before the rework).
 | `sim` | SPICE export, ngspice / LTspice runs, subcircuit simulation |
 | `datasheets` | datasheet download, extraction cache, specs |
 | `sourcing` | distributor availability and keyword search, vendor parts, BOM enrichment and diff, field write-back |
-| `fab` | Gerber/drill/pos/BOM/STEP/render exports, fab package, panelization, HTML project page |
+| `fab` | Gerber/drill/pos/BOM/STEP/render exports, fab package, panelization, HTML project page, 3D-print fit model |
 
 - `load_toolset(toolsets=[...])` registers one or more sets (`all` for every set) and sends `notifications/tools/list_changed`, so the client re-lists its tools; the server declares `tools.listChanged`. `unload_toolset` removes sets again; `core` stays. `list_toolsets` shows every set, whether it is loaded, and its tool names.
 - A call to a tool whose set is not loaded fails with the set to load.
@@ -395,6 +395,7 @@ Each step's tools are described below and under *Release*. `<fab>` is a `list_fa
 
 - **`export(kind=…)`** — one output via kicad-cli: gerbers, drill, pos, bom, netlist, render, step, svg; per-kind settings in `options` (unknown keys are refused; `help("export")` lists them)
 - **`export_fab_package`** — one-shot: gerbers + drill (PTH/NPTH split) + pos CSV + BOM + 3D render, all under `<project>/fab/`
+- **`export_fit_model`** — 3D-print files (STL) for a trial fit: the bare board, the board with the simplified connectors of one edge, and a front panel with openings, from the same wall position as `check_panel_fit`. Connectors come from KiCAD's 3D models (or `shapes`), as closed bodies even when the model is not; openings follow the part plus `clearance_mm`, or the drawing (`openings`). It reports parts that do not pass their opening and parts without a body, and stops when KiCAD leaves out a cutout. It shows size and position, not the fit of the real parts
 - **`export_project_page`** — interactive HTML page of the project under `<project>/page/`: zoomable schematic (all sheets), a layout viewer with any number of layers, front and back view, net highlight, part and net search, pad and track details, a 3D view with KiCAD's part models and part names, and the parts with cost (from the output of `enrich_bom_with_sourcing`, or `bom_csv`): cheapest offer per line with link and order number, total, cost per board, split by shop and quote date; light and dark, phone width, opens from disk or a server (pdf.js and three.js come from cdnjs and jsdelivr). The starter `index.html` is written once and is yours to edit; later runs replace only the data in `viewer/`. `check_only=True` reports which sections are out of date against the schematic and board. The export stops when its part, pad, track or via count differs from the board; the PDF carries no JavaScript, links or metadata, and no file paths are written. The price list must match the fitted parts (references, MPN, pieces), else nothing is written. Parts without a 3D model get a plain box, or a shape given in `shapes`. `part_fields` names the part fields the page shows and `own_models` the 3D models that are not KiCAD's, to review before publishing. The plugin's skill **`project-page`** guides the rest: a function model and block diagram per project, compared with the netlist for every state, a browser check (`scripts/check_page.py`: script errors, empty sections, sideways overflow; desktop and phone, light and dark, with screenshots) and publishing
 - **3D STEP export** — `export(kind="step")` for Fusion 360 / SolidWorks / FreeCAD
 - **3D render** — `export(kind="render")` (PNG, configurable side / quality / rotation)
@@ -692,7 +693,7 @@ kicad-claude-mcp/
 │   │   ├── sim.py                     # SPICE netlist, run_spice, simulate_subcircuits
 │   │   ├── datasheets.py              # sync_datasheets, extraction task / save / specs
 │   │   ├── sourcing/                  # distributors.py (availability, datasheets, vendor ZIPs, enrichment), bom.py (diff, fab BOM, field write-back)
-│   │   └── fab/                       # exports.py (export, export_fab_package), project_page.py, panelization.py
+│   │   └── fab/                       # exports.py (export, export_fab_package), project_page.py, fit_model.py, panelization.py
 │   ├── adapters/                      # logic detached from MCP framing
 │   │   ├── sch_io.py                  # parse + write
 │   │   ├── kicad_prettify.py          # port of KiCAD's Prettify (byte-exact layout)
@@ -730,6 +731,7 @@ kicad-claude-mcp/
 │   │   ├── datasheet_fetch.py         # PDF download with fallback
 │   │   ├── digikey.py / mouser.py / farnell.py / tme.py / jlcpcb.py / lcsc.py   # sourcing clients
 │   │   ├── electrical_calc.py         # impedance + IPC-2152 formulas
+│   │   ├── fit_model.py               # STL files for a trial fit
 │   │   ├── panel_fit.py               # parts at a board edge against a wall or panel
 │   │   ├── field_solver.py            # 2D field calculation of trace impedance
 │   │   ├── thermal_emc.py             # closed-form thermal/EMC math
@@ -746,7 +748,7 @@ kicad-claude-mcp/
 │   ├── templates/                     # blank project / sheet / PCB
 │   └── utils/                         # logging, geometry (mm, grid snap), paths
 ├── skills/project-page/               # plugin skill: SKILL.md, scripts/check_page.py (browser check)
-├── tests/                             # 1152 fast + 83 acceptance + 11 network tests
+├── tests/                             # 1162 fast + 88 acceptance + 11 network tests
 └── docs/open_points.md                # the open-items queue
 ```
 
@@ -775,8 +777,8 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 
 ```bash
 uv run mcp dev server.py                          # MCP Inspector (browser UI)
-uv run pytest -m "not slow and not network" -q    # 1152 fast tests, ~2 min
-uv run pytest -m "slow" -q                        # 81 acceptance tests via kicad-cli (~8 min)
+uv run pytest -m "not slow and not network" -q    # 1162 fast tests, ~2 min
+uv run pytest -m "slow" -q                        # 88 acceptance tests via kicad-cli (~8 min)
 uv run pytest -m "network" -q                     # 11 live distributor / vendor tests
 ```
 
