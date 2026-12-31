@@ -1815,7 +1815,7 @@ def remove_text(tree: list, item_uuid: str) -> str:
 
 # Removed through their own tools: a symbol drags wiring and instance data
 # along, a sheet a whole sub-schematic.
-_NOT_REMOVABLE_BY_UUID = {"symbol": "remove_symbol", "sheet": "(not supported)"}
+_NOT_REMOVABLE_BY_UUID = {"symbol": "remove_symbol", "sheet": "edit_schematic remove with sheet"}
 
 
 def remove_by_uuid(tree: list, item_uuid: str) -> dict:

@@ -14,9 +14,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import sexpdata
 
 from kicad_claude import state
-from kicad_claude.adapters import freerouting, kicad_python
+from kicad_claude.adapters import freerouting, kicad_python, sch_io
 from kicad_claude.indexer import kicad_libs
 from kicad_claude.templates.blank import write_blank_project
 from kicad_claude.tools.library import index as lib_tools
@@ -286,3 +287,52 @@ def test_dsn_without_pours_drops_pours_and_keeps_keepouts(tmp_path, monkeypatch)
     assert len(zones) == 1 and seen["pro"]          # the keepout stays, rules copied
     assert "z1" in pcb.read_text(encoding="utf-8")  # the board itself is untouched
 
+
+@pytest.mark.slow
+def test_autoroute_names_errors_and_widens_only_on_request(tmp_path, monkeypatch):
+    """OP-70: the router is replaced by one that necks two tracks down to
+    0.15 mm (one locked); the DRC is the real one."""
+    from mcp.server.fastmcp import FastMCP
+
+    write_blank_project(tmp_path / "w", "w")
+    proj = state.set_active(tmp_path / "w", "w")
+    mcp = FastMCP("t")
+    pcb_tools.register(mcp)
+    routing_tools.register(mcp)
+
+    def call(name, **kw):
+        return mcp._tool_manager.get_tool(name).fn(**kw)
+
+    call("set_board_outline", width_mm=50, height_mm=30)
+    empty = proj.pcb_path.read_bytes()
+
+    def fake_import(pcb, ses):
+        tree = sch_io.parse_file(pcb)
+        for y, width, lock in ((10, 0.15, ""), (15, 0.15, "(locked yes) "), (20, 0.3, "")):
+            tree.append(sexpdata.loads(
+                f'(segment (start 10 {y}) (end 20 {y}) (width {width}) {lock}(layer "F.Cu") '
+                f'(net "") (uuid "00000000-0000-0000-0000-0000000000{y}"))'))
+        sch_io.write_file(pcb, tree)
+    monkeypatch.setattr(routing_tools.kicad_python, "export_dsn", lambda *a: None)
+    monkeypatch.setattr(routing_tools.kicad_python, "import_ses", fake_import)
+    monkeypatch.setattr(routing_tools.freerouting, "route", lambda *a, **k: {
+        "stats": {}, "returncode": 0, "stdout_tail": ""})
+
+    def widths():
+        return [sch_io.find_child(s, "width")[1]
+                for s in sch_io.find_children(sch_io.parse_file(proj.pcb_path), "segment")]
+    after = call("autoroute_pcb")["after_import"]
+    assert after["errors_by_type"]["track_width"]["count"] == 2, after
+    assert "0.15" in after["errors_by_type"]["track_width"]["examples"][0]["description"]
+    assert after["narrow_tracks"] == {"count": 1, "minimum_mm": 0.2, "widened": False,
+                                      "narrowest_mm": 0.15}
+    assert sorted(widths()) == [0.15, 0.15, 0.3]             # never silently
+
+    proj.pcb_path.write_bytes(empty)
+    after = call("autoroute_pcb", widen_to_min=True)["after_import"]
+    assert after["errors_by_type"]["track_width"]["count"] == 1      # the locked one
+    assert after["narrow_tracks"]["drc_errors_before"] == after["drc_errors"] + 1
+    assert sorted(widths()) == [0.15, 0.2, 0.3]
+    with pytest.raises(ValueError, match="check_after"):
+        call("autoroute_pcb", widen_to_min=True, check_after=False)
+    state.clear_active()

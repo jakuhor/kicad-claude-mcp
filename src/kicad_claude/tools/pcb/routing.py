@@ -18,7 +18,7 @@ from pathlib import Path
 from kicad_claude import state
 from kicad_claude.tools.common import on_board
 from kicad_claude.adapters import (
-    freerouting, kicad_cli, kicad_python, pcb_netlist, safe_write, sch_io)
+    freerouting, kicad_cli, kicad_python, pcb_netlist, project_settings, safe_write, sch_io)
 
 logger = logging.getLogger("kicad-claude.tools.pcb.routing")
 
@@ -43,6 +43,44 @@ def export_dsn_without_pours(pcb_path: Path, dsn_path: Path) -> int:
     return dropped
 
 
+def errors_by_type(violations: list[dict], examples: int = 3) -> dict:
+    """{type: {count, examples}} of a DRC result's errors, most frequent first."""
+    out: dict[str, dict] = {}
+    for v in violations:
+        if v["severity"] != "error":
+            continue
+        entry = out.setdefault(v["type"], {"count": 0, "examples": []})
+        entry["count"] += 1
+        if len(entry["examples"]) < examples:
+            entry["examples"].append({
+                "description": v["description"],
+                "items": [i["description"] for i in v["items"]],
+                "at_mm": next((i["position"] for i in v["items"] if i["position"]), None)})
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]["count"]))
+
+
+def narrow_tracks(tree: list, minimum_mm: float) -> list[list]:
+    """The `(width ...)` nodes of unlocked tracks and arcs below `minimum_mm`."""
+    out = []
+    for node in tree[1:]:
+        if sch_io.head_of(node) not in ("segment", "arc"):
+            continue
+        width, locked = sch_io.find_child(node, "width"), sch_io.find_child(node, "locked")
+        if width and float(width[1]) < minimum_mm - 1e-6 and not (
+                locked and str(locked[1]) == "yes"):
+            out.append(width)
+    return out
+
+
+def _min_track_width(pcb_path: Path) -> float:
+    """The board's minimum track width; KiCAD's own default is 0.2 mm."""
+    pro = state.get_active().pro_path if pcb_path == state.get_active().pcb_path \
+        else pcb_path.with_suffix(".kicad_pro")
+    rules = project_settings.get_design_rules(project_settings.load_pro(pro)) \
+        if pro.is_file() else {}
+    return float(rules.get("min_track_width", 0.2))
+
+
 def register(mcp) -> None:
     """Register the tools."""
 
@@ -51,6 +89,8 @@ def register(mcp) -> None:
     @on_board
     def export_dsn(output_path: str | None = None) -> dict:
         """Export the active PCB to Specctra DSN.
+
+        Details:
 
         If `output_path` is None, writes alongside the active .kicad_pcb with
         the same stem and `.dsn` extension.
@@ -69,6 +109,8 @@ def register(mcp) -> None:
     @on_board
     def import_ses(ses_path: str) -> dict:
         """Apply a Freerouting `.ses` session into the active `.kicad_pcb` (in-place).
+
+        Details:
 
         A backup of the PCB is saved under `<project>/.backups/` before the import.
         """
@@ -91,11 +133,13 @@ def register(mcp) -> None:
         threads: int | None = None,
         check_after: bool = True,
         route_pour_nets: bool = False,
+        widen_to_min: bool = False,
     ) -> dict:
         """Autoroute: export DSN -> Freerouting -> import SES. `check_after`
         refills zones and reports what is still open (`after_import`, the
         number to trust). Pads of a pour's net beyond the pour stay unrouted
         (`pour_guard`); `route_pour_nets=True` routes pour nets as signals.
+        `widen_to_min=True` widens tracks below the board minimum.
 
         Details:
 
@@ -111,8 +155,19 @@ def register(mcp) -> None:
         routed with tracks; the pours stay on the board and are refilled
         after the import. `after_import` runs `kicad-cli pcb drc --refill-zones`
         (the board is saved with fresh fills, inside the same backup) and
-        `list_unrouted` on the result.
+        `list_unrouted` on the result; `errors_by_type` counts its errors with
+        three examples each.
+
+        Freerouting may neck tracks down below the board's minimum width.
+        `narrow_tracks` counts them; `widen_to_min=True` sets the unlocked
+        ones to the minimum (min_track_width of the project) and runs DRC
+        again: `drc_errors_before` / `drc_errors` tell whether the wider
+        tracks cost clearance elsewhere. Nothing is undone then; `backup`
+        holds the board from before the routing.
         """
+        if widen_to_min and not check_after:
+            raise ValueError("widen_to_min needs check_after=True: the wider tracks "
+                             "must be checked by DRC")
         pcb_path = state.get_active_board_path()
         dsn_path = pcb_path.with_suffix(".dsn")
         ses_path = pcb_path.with_suffix(".ses")
@@ -134,13 +189,28 @@ def register(mcp) -> None:
             timeout_seconds=timeout_seconds,
         )
 
+        narrow: dict = {}
+
         # 3) Backup, import SES back into the PCB, refill zones
         def _import_and_check():
             kicad_python.import_ses(pcb_path, ses_path)
             if not check_after:
                 return None
             try:
-                return kicad_cli.run_drc(pcb_path, schematic_parity=False, refill_zones=True)
+                drc = kicad_cli.run_drc(pcb_path, schematic_parity=False, refill_zones=True)
+                minimum = _min_track_width(pcb_path)
+                tree = sch_io.parse_file(pcb_path)
+                widths = narrow_tracks(tree, minimum)
+                if widths:
+                    narrow.update(count=len(widths), minimum_mm=minimum, widened=widen_to_min,
+                                  narrowest_mm=min(float(w[1]) for w in widths))
+                if widths and widen_to_min:
+                    narrow["drc_errors_before"] = drc["errors"]
+                    for w in widths:
+                        w[1] = minimum
+                    sch_io.write_file(pcb_path, tree)
+                    drc = kicad_cli.run_drc(pcb_path, schematic_parity=False, refill_zones=True)
+                return drc
             except Exception as exc:  # the routing is in; only the check failed
                 return {"error": f"{type(exc).__name__}: {exc}"}
 
@@ -148,7 +218,7 @@ def register(mcp) -> None:
 
         after = None
         if drc is not None and "error" in drc:
-            after = {"error": drc["error"]}
+            after = {"error": drc["error"], **({"narrow_tracks": narrow} if narrow else {})}
         elif drc is not None:
             unrouted = pcb_netlist.list_unrouted(sch_io.parse_file(pcb_path))
             by_net: dict[str, int] = {}
@@ -159,6 +229,8 @@ def register(mcp) -> None:
             after = {
                 "drc_unconnected": drc["unconnected_items_count"],
                 "drc_errors": drc["errors"],
+                "errors_by_type": errors_by_type(drc["violations"]),
+                **({"narrow_tracks": narrow} if narrow else {}),
                 "missing_links": unrouted["count"],
                 "copper_islands": len(unrouted["islands"]),
                 "by_net": dict(sorted(by_net.items(), key=lambda kv: -kv[1])),

@@ -638,3 +638,73 @@ def test_fsw_range_from_the_datasheet():
     r = er.analyze(tree, ("switching",), power=power, nl=nl, specs=specs, plan=False)
     sw = r["switching"][0]
     assert sw["fsw_range_hz"] == [1.6e6, 2.0e6] and "R28 46.4k" in sw["fsw_source"]
+
+
+# ---- ESD protection on the copper (OP-71) ------------------------------------------ #
+
+
+def _esd(*items, w=60, rule=None):
+    tree = board(*items, via(11.5, 12, "GND"), w=w)
+    r = er.analyze(tree, ("io",))
+    f = by_rule(r)
+    return r["io"]["io_lines"][0], {k: f[k] for k in f if k.startswith("EM-IO-ESD-")}
+
+
+J = fp("J1", 2, 10, [("1", 0, 0, "SIG")], "Conn")
+D_LINE = fp("D1", 10, 10, [("1", 0, 0, "SIG"), ("2", 1.5, 1, "GND")], "PESD5V0")
+U = fp("U1", 30, 10, [("1", 0, 0, "SIG")], "MCU")
+
+
+def test_esd_diode_in_line_passes():
+    line, found = _esd(J, D_LINE, U, seg(2, 10, 30, 10, "SIG"))
+    assert line["esd_order"] == "in line" and line["esd_path_mm"] == 8.0 and not found
+    # two tracks that meet inside the pad, and a layer change behind the diode
+    line, found = _esd(J, D_LINE, U, seg(2, 10, 9.9, 10, "SIG"), seg(10.1, 10, 20, 10, "SIG"),
+                       via(20, 10, "SIG"), seg(20, 10, 25, 10, "SIG", "B.Cu"), via(25, 10, "SIG"),
+                       seg(25, 10, 30, 10, "SIG"))
+    assert line["esd_order"] == "in line" and not found
+
+
+def test_esd_diode_on_a_branch():
+    """5 mm beside the track, 9.4 mm from the pin in a straight line."""
+    d = fp("D1", 10, 15, [("1", 0, 0, "SIG"), ("2", 1.5, -3, "GND")], "PESD5V0")
+    line, found = _esd(J, d, U, seg(2, 10, 30, 10, "SIG"), seg(10, 10, 10, 15, "SIG"))
+    assert (line["esd_order"], line["esd_order_to"], line["esd_branch_mm"]) == ("branch", "U1", 4.7)
+    # the track to the diode is 13 mm: the distance rule follows the copper too
+    assert line["esd_path_mm"] == 13.0 and set(found) == {"EM-IO-ESD-ORDER", "EM-IO-ESD-DIST"}
+    assert "4.7 mm off the track to U1" in found["EM-IO-ESD-ORDER"][0]["message"]
+
+
+def test_esd_diode_behind_the_chip():
+    u = fp("U1", 6, 10, [("1", 0, 0, "SIG")], "MCU")
+    line, found = _esd(J, D_LINE, u, seg(2, 10, 6, 10, "SIG"), seg(6, 10, 10, 10, "SIG"))
+    assert line["esd_order"] == "behind U1" and set(found) == {"EM-IO-ESD-ORDER"}
+    assert found["EM-IO-ESD-ORDER"][0]["severity"] == "warning"
+
+
+def test_esd_order_says_when_it_cannot_follow_the_net():
+    line, found = _esd(J, D_LINE, U, zone("SIG", "F.Cu", 0, 5, 40, 15))
+    assert line["esd_order"] == "not traced (the net has a copper pour)" and not found
+    line, _ = _esd(J, D_LINE, U, seg(10, 10, 30, 10, "SIG"))
+    assert line["esd_order"].startswith("not traced (no track path")
+    # a track passing 0.1 mm beside the diode's pad does not reach it
+    line, _ = _esd(J, D_LINE, U, seg(2, 10.55, 30, 10.55, "SIG", w=0.25), seg(2, 10, 2, 10.55, "SIG"))
+    assert line["esd_order"].startswith("not traced (no track path")
+
+
+def test_esd_ground_pad_far_from_a_ground_via():
+    d = fp("D1", 10, 10, [("1", 0, 0, "SIG"), ("2", 0, -6, "GND")], "PESD5V0")
+    _, found = _esd(J, d, U, seg(2, 10, 30, 10, "SIG"))
+    assert set(found) == {"EM-IO-ESD-VIA"} and "8.1 mm" in found["EM-IO-ESD-VIA"][0]["message"]
+
+
+def test_esd_order_counts_series_parts_not_shunts_or_connectors():
+    """MADI_coax_cat5: the lines end at a coupling capacitor, not at an IC."""
+    d = fp("D1", 20, 10, [("1", 0, 0, "SIG"), ("2", -8, 2, "GND")], "TPD1E01B04")
+    track = seg(2, 10, 30, 10, "SIG")
+    c = fp("C4", 8, 10, [("1", 0, 0, "SIG"), ("2", 0, 3, "SIG_AC")], "1u")
+    assert _esd(J, d, c, track)[0]["esd_order"] == "behind C4"
+    others = [fp("R4", 8, 10, [("1", 0, 0, "SIG"), ("2", 0, 3, "GND")], "75"),
+              fp("R5", 10, 10, [("1", 0, 0, "SIG"), ("2", 0, 3, "+3V3")], "10k"),
+              fp("J5", 30, 10, [("1", 0, 0, "SIG")], "Conn")]
+    assert _esd(J, d, *others, track)[0]["esd_order"].startswith("not compared")

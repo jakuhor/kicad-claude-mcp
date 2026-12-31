@@ -282,7 +282,12 @@ def register(mcp) -> None:
             missing -> only below 0.3x the lowest resonance; L missing -> none;
             `z_capacitive_ohm` always; no plane capacitance (`z_profile_basis`);
           - `io` — every connector line: TVS / ESD diode present and its
-            distance (EM-IO-ESD, EM-IO-ESD-DIST > `esd_max_mm`), series filter
+            distance (EM-IO-ESD, EM-IO-ESD-DIST > `esd_max_mm`, along the
+            track, straight when the net has a pour); its order on the track
+            (EM-IO-ESD-ORDER: a chip reached before the diode, or the diode
+            on a side branch > 1 mm; `esd_order` per line says "not traced"
+            when a pour or missing track hides it); its ground pad to the
+            nearest ground via (EM-IO-ESD-VIA > `cap_via_max_mm`); series filter
             on signal lines (EM-IO-FILTER; both one finding per connector,
             lines in `nets`); signal tracks within
             `edge_keepout_mm` of the edge (EM-EDGE-TRACE); clocks near

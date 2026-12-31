@@ -15,6 +15,7 @@ from typing import Any
 from kicad_claude import state
 from kicad_claude.adapters import sch_editor as ed
 from kicad_claude.adapters import sch_geometry as g
+from kicad_claude.adapters import sch_io
 from kicad_claude.adapters import sch_layout as layout
 from kicad_claude.adapters.sch_io import find_child, find_children
 from kicad_claude.tools.common import on_sheet
@@ -854,7 +855,50 @@ def _op_place_chain(b: _Batch, op: dict) -> dict:
     return {"refs": refs, "nodes": {str(k): list(v[0]) for k, v in nodes.items()}}
 
 
+def _remove_sheet(b: _Batch, op: dict) -> dict:
+    """A sheet block, or with `pin` one of its pins. The sheet's file stays."""
+    node = ed.find_sheet_by_name(b.tree, op["sheet"])
+    if node is None:
+        raise OpError(f"no sheet block named {op['sheet']!r} on this sheet")
+    if op.get("pin"):
+        pins = [p for p in find_children(node, "pin")
+                if ed.normalize_name(p[1]) == ed.normalize_name(op["pin"])]
+        if not pins:
+            raise OpError(f"sheet {op['sheet']!r} has no pin {op['pin']!r}")
+        node[:] = [n for n in node if not any(n is p for p in pins)]
+    else:
+        file = ed.get_sheet_filename(node)
+        child = state.get_active_sheet_path().parent / (file or "")
+        parts = []
+        if file and child.is_file():
+            try:
+                parts = sorted({r for path in ed.hierarchy_sch_paths(child)
+                                for r in ed.all_references(sch_io.parse_file(path))
+                                if not r.startswith("#")})
+            except Exception as e:
+                raise OpError(f"cannot read {file} to see whether it holds parts: {e}") from e
+        if parts and not op.get("with_parts", False):
+            raise OpError(f"sheet {op['sheet']!r} ({file}) still holds {len(parts)} parts "
+                          f"({', '.join(parts[:8])}{', ...' if len(parts) > 8 else ''}); they "
+                          "leave the design with the block. Move them first, or pass "
+                          "with_parts: true")
+        pins = find_children(node, "pin")
+        b.tree[:] = [n for n in b.tree if n is not node]
+    points = [file_to_sch_xy(float(at[1]), float(at[2]))
+              for at in (find_child(p, "at") for p in pins)]
+    wires = (ed.remove_stub_chains(b.tree, points, keep_pin_links=False)
+             if op.get("wires", False) else 0)
+    out = {"removed": 1, "wires": wires}
+    if not op.get("pin"):
+        out["file_kept"] = file
+        if parts:
+            out["parts_dropped"] = parts
+    return out
+
+
 def _op_remove(b: _Batch, op: dict) -> dict:
+    if op.get("sheet"):
+        return _remove_sheet(b, op)
     refs = list(op.get("refs") or ([op["ref"]] if op.get("ref") else []))
     if op.get("pattern"):
         import fnmatch
@@ -887,7 +931,7 @@ def _op_remove(b: _Batch, op: dict) -> dict:
         for u in uuids:
             ed.remove_by_uuid(b.tree, u)
         return {"removed": len(uuids)}
-    raise OpError("remove needs ref, refs, pattern, label or uuid / uuids")
+    raise OpError("remove needs ref, refs, pattern, label, sheet (+ pin) or uuid / uuids")
 
 
 def _op_property(b: _Batch, op: dict) -> dict:
@@ -1093,7 +1137,11 @@ def register(mcp) -> None:
                       references; wires: remove their pin stubs, default
                       true) | label NET (+ x_mm, y_mm: only that one;
                       wires: also its stub, default true) |
-                      uuid | uuids [...]
+                      uuid | uuids [...] | sheet NAME + pin (one sheet pin) |
+                      sheet NAME (the block; refused while its file, or a
+                      sheet below it, holds parts, unless with_parts: true;
+                      the file itself is never deleted). Wires at sheet pins
+                      stay unless wires: true
           hier_label  net, pin | x_mm, y_mm, shape (input | output |
                       bidirectional | tri_state | passive), orientation
                       (default: away from the pin); child sheets only

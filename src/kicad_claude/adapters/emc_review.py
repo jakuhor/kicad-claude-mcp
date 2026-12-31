@@ -25,7 +25,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from kicad_claude.adapters import pcb_editor, pcb_netlist
+from kicad_claude.adapters import copper_path, pcb_editor, pcb_netlist
 from kicad_claude.adapters.pcb_geometry import (
     board_outline_loops,
     is_ground_net,
@@ -1508,8 +1508,73 @@ def _protection(b: Board, specs: dict) -> dict[str, list[str]]:
     return out
 
 
+ESD_BRANCH_MM = 1.0          # EM-IO-ESD-ORDER: a longer side branch to the diode is reported
+
+
+def _protected_parts(by_ref: dict, net: str, prot: list[str]) -> set[str]:
+    """Parts the ESD diode on `net` is there for: ICs, transistors, magnetics
+    and series parts (a coupling capacitor, a resistor to the next net). Not
+    other connectors, nor a two-pin part to ground or (on a signal) a supply."""
+    out = set()
+    for ref, ps in by_ref.items():
+        nets = {p["net_name"] for p in ps}
+        if net not in nets or ref in prot \
+                or any(re.fullmatch(pre + r"\d+", ref) for pre in CONNECTOR_PREFIXES):
+            continue
+        others = nets - {net, ""}
+        if re.match(r"(U|IC|Q)\d", ref) or len(ps) > 2 or any(
+                not is_ground_net(n) and (is_power_net(net) or not is_power_net(n))
+                for n in others):
+            out.add(ref)
+    return out
+
+
+def _esd_order(b: Board, pin: dict, prot: list[str], protected: set[str]) -> dict:
+    """Where the protection sits on the copper from connector pad `pin`.
+
+    `esd_order`: "in line"; "behind <part>": the current passes that part's
+    pad before the diode; "branch": the diode hangs on a side track
+    `esd_branch_mm` long (to its pad edge) off the way to `esd_order_to`;
+    "not traced (...)" when tracks alone do not join pin and diode. Compared
+    with the `protected` parts of the net (`_protected_parts`); the worst one
+    counts, each with its best placed diode. `esd_path_mm`: copper length
+    from the pin to the nearest diode."""
+    net = pin["net_name"]
+    if any(net in nets for nets in b.fill.values()):
+        return {"esd_order": "not traced (the net has a copper pour)"}
+    pads = [p for p in b.pads if p["net_name"] == net]
+    graph = copper_path.net_graph(pads, [t for t in b.tracks if t["net_name"] == net],
+                                  [v for v in b.vias if v["net_name"] == net])
+    start = ("pad", next(i for i, p in enumerate(pads) if p is pin))
+    dist, prev = copper_path.shortest_paths(graph, start)
+    diodes = [("pad", i) for i, p in enumerate(pads) if p["ref"] in prot and ("pad", i) in dist]
+    if not diodes:
+        return {"esd_order": "not traced (no track path from the pin to the protection)"}
+    out = {"esd_path_mm": round(min(dist[d] for d in diodes), 1), "esd_order": "in line"}
+    loads = [("pad", i) for i, p in enumerate(pads) if ("pad", i) in dist
+             and p["ref"] in protected]
+    if not loads:
+        return {**out, "esd_order": "not compared (no part behind the protection on this net)"}
+
+    def off(node, at):          # copper from `at` to the edge of the pad
+        return max(0.0, dist[node] - dist[at] - max(pads[node[1]]["size_mm"]) / 2)
+    worst = None
+    for load in loads:
+        best = min(((off(d, at), off(load, at) > 0 or dist[load] >= dist[d])
+                    for d in diodes for at in [copper_path.branch_point(prev, d, load)]))
+        key = (not best[1], best[0])
+        if best[0] > ESD_BRANCH_MM and (worst is None or key > worst[0]):
+            worst = key, pads[load[1]]["ref"]
+    if worst:
+        (behind, mm), ref = worst
+        out.update(esd_order=f"behind {ref}" if behind else "branch", esd_order_to=ref,
+                   esd_branch_mm=round(mm, 1))
+    return out
+
+
 def check_io_signals(b: Board, findings: list, specs: dict, edge_keepout_mm: float,
-                     esd_max_mm: float, diff_skew_ps: float) -> dict:
+                     esd_max_mm: float, diff_skew_ps: float,
+                     gnd_via_max_mm: float = 1.5) -> dict:
     fpv = {f["ref"]: f for f in b.footprints}
     by_ref = defaultdict(list)
     for p in b.pads:
@@ -1542,11 +1607,19 @@ def check_io_signals(b: Board, findings: list, specs: dict, edge_keepout_mm: flo
                    "kind": "power" if is_power_net(net) else "signal",
                    "esd": tvs, "esd_distance_mm": round(dist, 1) if dist is not None else None,
                    "series_parts": series.get(net, [])}
+            if tvs:
+                rec.update(_esd_order(b, p, tvs, _protected_parts(by_ref, net, tvs)))
             io.append(rec)
     # one finding per connector (and line kind): a 50-pin header is one
     # decision, not 50; `nets` lists the lines
     seen_net = set()
     no_esd, no_filt = defaultdict(list), defaultdict(list)
+    misplaced = defaultdict(dict)          # (connector, kind) -> net -> worst pin's record
+    for rec in io:
+        if "esd_branch_mm" in rec:
+            nets = misplaced[(rec["connector"], rec["kind"])]
+            nets[rec["net"]] = max(nets.get(rec["net"], rec), rec, key=lambda r: (
+                r["esd_order"] != "branch", r["esd_branch_mm"]))
     for rec in io:
         key = (rec["connector"], rec["net"])
         if key in seen_net:
@@ -1554,10 +1627,12 @@ def check_io_signals(b: Board, findings: list, specs: dict, edge_keepout_mm: flo
         seen_net.add(key)
         if not rec["esd"]:
             no_esd[(rec["connector"], rec["kind"])].append(rec["net"])
-        elif rec["esd_distance_mm"] is not None and rec["esd_distance_mm"] > esd_max_mm:
+        elif (far := rec.get("esd_path_mm", rec["esd_distance_mm"])) is not None \
+                and far > esd_max_mm:
             findings.append(_f("warning", "EM-IO-ESD-DIST",
                                f"{rec['connector']} line {rec['net']}: protection "
-                               f"{', '.join(rec['esd'])} is {rec['esd_distance_mm']} mm from the "
+                               f"{', '.join(rec['esd'])} is {far} mm "
+                               f"{'of track' if 'esd_path_mm' in rec else 'straight'} from the "
                                f"pin (> {esd_max_mm} mm); the ESD current runs through the board "
                                "before it is clamped.", ref=rec["connector"], net=rec["net"]))
         if rec["kind"] == "signal" and not rec["series_parts"]:
@@ -1572,6 +1647,31 @@ def check_io_signals(b: Board, findings: list, specs: dict, edge_keepout_mm: flo
                            f"{'has' if one else 'have'} no TVS / ESD diode to ground (by value, "
                            "library or datasheet category). Board-to-board and test headers "
                            "need none.", ref=ref, net=nets[0], nets=nets))
+    for (ref, k), nets in misplaced.items():
+        each = [f"{n}: {', '.join(r['esd'])} " + (
+            f"{r['esd_branch_mm']} mm off the track to {r['esd_order_to']}"
+            if r["esd_order"] == "branch" else
+            f"{r['esd_branch_mm']} mm after {r['esd_order_to']}, which takes the pulse first")
+            for n, r in nets.items()]
+        findings.append(_f("warning" if k == "signal" else "info", "EM-IO-ESD-ORDER",
+                           f"{ref}: protection not in line on {_lines(each)}. The inductance of "
+                           "that copper adds to the clamping voltage; run the track from the "
+                           "connector through the diode's pad to the part.",
+                           ref=ref, net=next(iter(nets)), nets=list(nets)))
+    # protection ground pad -> nearest ground via, or a plated ground pad
+    gnd = [v["point"] for v in b.vias if is_ground_net(v["net_name"])]
+    esd_gnd = {}
+    for ref in sorted({r for refs in prot.values() for r in refs}, key=_nat_ref):
+        pads = [p for p in by_ref[ref] if is_ground_net(p["net_name"])]
+        if any(len(p["layers"]) > 1 for p in pads):
+            esd_gnd[ref] = 0.0
+        elif gnd:
+            esd_gnd[ref] = round(min(math.dist(p["point"], v) for p in pads for v in gnd), 2)
+            if esd_gnd[ref] > gnd_via_max_mm:
+                findings.append(_f("info", "EM-IO-ESD-VIA",
+                                   f"{ref} (ESD protection): nearest ground via "
+                                   f"{esd_gnd[ref]:.1f} mm from its ground pad "
+                                   f"(> {gnd_via_max_mm} mm).", ref=ref))
     for ref, nets in no_filt.items():
         one = len(nets) == 1
         findings.append(_f("info", "EM-IO-FILTER",
@@ -1720,7 +1820,7 @@ def check_io_signals(b: Board, findings: list, specs: dict, edge_keepout_mm: flo
                                + ". The pair's return current loses its image plane there.",
                                net=rec["p"]))
 
-    return {"io_lines": io, "clocks": dict(clocks), "crystals": xtals, "diff_pairs": pairs,
+    return {"io_lines": io, "esd_gnd_via_mm": esd_gnd, "clocks": dict(clocks), "crystals": xtals, "diff_pairs": pairs,
             "near_edge": {k: round(v, 1) for k, v in near_edge.items()}, "parallel_3h": xt}
 
 
@@ -2085,7 +2185,7 @@ def analyze(tree: list, groups: tuple[str, ...] = GROUPS, f_max_hz: float = 200e
                                                 decap_max_mm, cap_via_max_mm, pdn or {})
     if "io" in groups:
         result["io"] = check_io_signals(b, findings, specs or {}, edge_keepout_mm, esd_max_mm,
-                                        diff_skew_ps)
+                                        diff_skew_ps, cap_via_max_mm)
         result["io"]["shielding"] = shielding_advisory(b, findings, result)
     if "thermal" in groups:
         volts = {k: v["volts"] for k, v in (power or {}).get("rail_voltages", {}).items()}

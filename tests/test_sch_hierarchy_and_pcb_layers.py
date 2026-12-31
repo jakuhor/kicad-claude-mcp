@@ -501,3 +501,42 @@ def test_sheet_and_board_arguments_are_in_the_schemas(blank_project):
     assert tools["add_wire"].inputSchema["properties"]["sheet"]["type"] == "string"
     assert "sheet" not in tools["add_wire"].inputSchema.get("required", [])
     assert tools["add_track"].inputSchema["properties"]["board"]["type"] == "string"
+
+
+def test_remove_sheet_pin_and_sheet_block(blank_project):
+    """OP-72: a pin goes alone; a block with parts below it needs a yes, and
+    its file is never deleted."""
+    from kicad_claude.tools.sch import batch
+
+    mcp, call = _sch_pcb_mcp()
+    batch.register(mcp)
+    call("add_sheet", sheet_name="Power", sheet_filename="power.kicad_sch",
+         x_mm=50.8, y_mm=50.8, width_mm=25.4, height_mm=20.32)
+    root, child = blank_project["sch"], blank_project["sch"].parent / "power.kicad_sch"
+    call("edit_schematic", sheet="root", ops=[
+        {"op": "sheet_pin", "sheet": "Power", "name": "VIN", "x_mm": 50.8, "y_mm": 55.88},
+        {"op": "sheet_pin", "sheet": "Power", "name": "VOUT", "x_mm": 76.2, "y_mm": 55.88},
+        {"op": "wire", "x1_mm": 38.1, "y1_mm": 55.88, "x2_mm": 50.8, "y2_mm": 55.88}])
+
+    before = root.read_text(encoding="utf-8")
+    call("edit_schematic", sheet="root", ops=[{"op": "remove", "sheet": "Power", "pin": "VIN"}])
+    after = root.read_text(encoding="utf-8")
+    start = before.index('\t\t(pin "VIN"')
+    end = before.index('\t\t(pin "VOUT"')
+    assert after == before[:start] + before[end:]            # nothing else moved
+    with pytest.raises(ValueError, match="no pin 'VIN'"):
+        call("edit_schematic", ops=[{"op": "remove", "sheet": "Power", "pin": "VIN"}])
+
+    call("edit_schematic", sheet="Power", ops=[
+        {"op": "symbol", "lib_id": "Device:R", "ref": "R1", "value": "1k",
+         "x_mm": 50.8, "y_mm": 50.8}])
+    kept = child.read_bytes()
+    with pytest.raises(ValueError, match=r"still holds 1 parts \(R1\)"):
+        call("edit_schematic", sheet="root", ops=[{"op": "remove", "sheet": "Power"}])
+    assert root.read_text(encoding="utf-8") == after
+    out = call("edit_schematic", sheet="root", verbose=True, ops=[
+        {"op": "remove", "sheet": "Power", "with_parts": True, "wires": True}])
+    assert "R1" in str(out) and "power.kicad_sch" in str(out)
+    tree = sch_io.parse_file(root)
+    assert not sch_io.find_children(tree, "sheet") and child.read_bytes() == kept
+    assert len(sch_io.find_children(tree, "wire")) == 1      # VIN's, its pin was already gone
