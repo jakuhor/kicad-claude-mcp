@@ -10,7 +10,7 @@ import pytest
 import sexpdata
 
 from kicad_claude import state
-from kicad_claude.adapters import kicad_python, parts3d, project_page, sch_io
+from kicad_claude.adapters import kicad_python, parts3d, parts_cost, project_page, sch_io
 from kicad_claude.templates.blank import write_blank_project
 from kicad_claude.tools.fab import project_page as tool
 from kicad_claude.utils.kicad_paths import find_kicad_cli
@@ -70,7 +70,8 @@ def test_page_export_counts_staleness_and_the_edited_index(page):
     assert r["counts"] == {"layout": {"parts": 2, "tracks": 2, "vias": 1, "pads": 4},
                            "schematic": {"pages": 1},
                            "3d": {"with_model": 1, "simplified": ["R2"], "plain_box": ["R2"]}}
-    assert r["index_created"] and set(r["status"].values()) == {"up to date"}
+    assert r["index_created"] and r["status"].pop("parts") == "not exported"   # no price list
+    assert set(r["status"].values()) == {"up to date"}
     assert "1 zones have no fill" in r["warnings"][0]
 
     text = (out / "viewer" / "board.js").read_text(encoding="utf-8")
@@ -103,12 +104,13 @@ def test_page_export_counts_staleness_and_the_edited_index(page):
     sch_io.write_file(proj.pcb_path, tree)
     data = (out / "viewer" / "board.js").read_bytes()
     r = export(check_only=True)
-    assert r["status"] == {"layout": "out of date", "schematic": "up to date", "3d": "out of date"}
+    assert r["status"] == {"layout": "out of date", "schematic": "up to date",
+                           "3d": "out of date", "parts": "not exported"}
     assert r["out_of_date"] == ["layout", "3d"] and (out / "viewer" / "board.js").read_bytes() == data
     shape = {"R_06": [{"up": [1, 0, 2], "at": [0, 0]}]}
     r = export(sections=["3d"], shapes=shape)                  # brings the layout along
     assert not r["index_created"] and index.read_text(encoding="utf-8") == "<p>mine</p>"
-    assert set(r["status"].values()) == {"up to date"} and "plain_box" not in r["counts"]["3d"]
+    assert r["status"]["layout"] == r["status"]["3d"] == "up to date" and "plain_box" not in r["counts"]["3d"]
     assert any("no 3D view" in w for w in r["warnings"])
     export(sections=["3d"])                                    # the shapes are remembered
     assert '"shapes":{"R_06":' in (out / "viewer" / "parts3d.js").read_text(encoding="utf-8")
@@ -206,3 +208,73 @@ def test_a_part_without_a_model_gets_a_box_or_the_given_shape():
 def test_a_wrong_shape_is_refused(prim):
     with pytest.raises(ValueError, match="shapes"):
         parts3d.check_shapes({"U1": [prim]})
+
+
+HEAD = ("Reference,Value,MPN,Manufacturer,Qty,Note,off_board,best_source,best_sku,best_buy_qty,"
+        "best_line_total,best_currency,best_total,best_total_currency,best_url,boards,quoted\n")
+LINE = "\"R1,R2\",<b>10k</b>,rc0603,Yageo,2,,,lcsc,C1,100,0.5,USD,11.5,CZK,https://x.test/1,5,2026-12-30\n"
+
+
+def test_parts_and_cost_from_a_priced_bom(page):
+    proj, export = page
+    csv_path = proj.path / "fab" / "demo-bom-enriched.csv"
+    csv_path.parent.mkdir()
+    with pytest.raises(project_page.ProjectPageError, match="enrich_bom_with_sourcing"):
+        export(sections=["parts"])
+    csv_path.write_text(
+        HEAD + LINE + "TP1,TP,,,1,,,,,,,,,,,5,2026-12-31\n"
+        ",Cable,CBL-1,Acme,2,to the panel,1,mouser,7-CBL,10,200,CZK,200,CZK,javascript:x,5,2026-12-31\n",
+        encoding="utf-8")
+    board = proj.pcb_path.read_text(encoding="utf-8")
+    proj.pcb_path.write_text(board[:-1] + _fp("TP1", 35) + ")", encoding="utf-8")
+    r = export(sections=["parts"])
+    assert r["counts"]["parts"] == {"lines": 2, "boards": 5, "quoted": "2026-12-30",
+                                    "totals": {"CZK": 211.5}, "not_fitted_skipped": ["TP1"]}
+    assert r["status"]["parts"] == "up to date" and "warnings" not in r
+    text = (proj.path / "page" / "viewer" / "bom.js").read_text(encoding="utf-8")
+    bom = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    cable, res = bom["lines"]                                  # dearest first
+    assert cable["off"] == 1 and cable["need"] == 10 and cable["url"] == ""    # https only
+    assert res["refs"] == ["R1", "R2"] and res["need"] == 10 and res["own"] == [0.5, "USD"]
+    assert res["unit"] == 0.005 and bom["shops"] == [["Mouser", "CZK", 1, 200.0], ["LCSC", "CZK", 1, 11.5]]
+
+    text = proj.pcb_path.read_text(encoding="utf-8")           # a track does not age the prices
+    proj.pcb_path.write_text(text.replace("(end 20 10)", "(end 19 10)"), encoding="utf-8")
+    assert export(check_only=True)["status"]["parts"] == "up to date"
+    proj.pcb_path.write_text(text.replace('"RC0603"', '"RC0604"', 1), encoding="utf-8")
+    assert export(check_only=True)["out_of_date"] == ["parts"]
+    with pytest.raises(parts_cost.PriceListError, match="R1 is RC0604 on the board, rc0603 in"):
+        export(sections=["parts"])
+    csv_path.unlink()
+    assert export(check_only=True)["status"]["parts"] == "unknown: give bom_csv"
+    with pytest.raises(FileNotFoundError):
+        export(bom_csv=str(proj.path / "none.csv"))
+
+
+@pytest.mark.parametrize("text, error", [
+    (LINE.replace("R1,R2", "R1"), "not in the price list: R2"),
+    (LINE.replace("R1,R2", "R1-R3"), "R3 is not fitted"),
+    (LINE + LINE, "R1 is listed twice"),
+    (LINE.replace(",100,", ",9,"), "10 needed for 5 boards, 9 priced"),
+    (LINE.replace(",0.5,", ",nan,"), "best_line_total is 'nan'"),
+    (LINE.replace(",5,2026", ",x,2026"), "'boards' must be one number"),
+    (LINE.replace("2026-12-30", "yesterday"), "'quoted' must be a date"),
+    (LINE.replace("2026-12-30", ""), "'quoted' must be a date")])
+def test_a_price_list_that_does_not_fit_the_board_is_refused(tmp_path, text, error):
+    path = tmp_path / "p.csv"
+    path.write_text(HEAD + text, encoding="utf-8")
+    with pytest.raises(parts_cost.PriceListError, match=error):
+        parts_cost.build(path, sexpdata.loads(BOARD))
+
+
+def test_price_list_columns_and_mixed_currencies(tmp_path):
+    path = tmp_path / "p.csv"
+    path.write_text("Reference,MPN\nR1,RC0603\n", encoding="utf-8")
+    with pytest.raises(parts_cost.PriceListError, match="no column best_source, best_buy_qty"):
+        parts_cost.build(path, sexpdata.loads(BOARD))
+    a = LINE.replace("R1,R2", "R1").replace("11.5,CZK", ",")
+    path.write_text(HEAD + a + a.replace("R1", "R2").replace("USD", "EUR"), encoding="utf-8")
+    bom, got = parts_cost.build(path, sexpdata.loads(BOARD))
+    assert got["totals"] == {"USD": 0.5, "EUR": 0.5} and "own" not in bom["lines"][0]
+    path.write_text(HEAD + LINE.replace("lcsc,C1,100,0.5,USD,11.5,CZK", ",,,,,,"), encoding="utf-8")
+    assert parts_cost.build(path, sexpdata.loads(BOARD))[1]["unpriced"] == ["R1, R2"]

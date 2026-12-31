@@ -1150,6 +1150,11 @@ def test_bom_cost_cheapest_mix_and_what_it_misses(tmp_path, monkeypatch):
     assert rows["D1"]["best_source"] == "lcsc" and rows["D1"]["best_currency"] == "USD"
     assert res["cheapest"]["total"] == 2545.0 + 1.8 * 23 and res["cheapest"]["currency"] == "CZK"
     assert res["cheapest"]["by_source"] == {"lcsc": 1, "mouser": 2}
+    # what the project page reads: converted total, number of boards, quote date
+    d1 = rows["D1"]
+    assert (d1["best_total"], d1["best_total_currency"], d1["boards"]) == ("41.4", "CZK", "5")
+    assert float(d1["best_unit_price"]) * int(d1["best_buy_qty"]) == pytest.approx(float(d1["best_line_total"]))
+    assert len({r["quoted"] for r in rows.values()}) == 1 and rows["H1"]["quoted"]
     with pytest.raises(ValueError, match="has rate 1"):
         sourcing_tools._check_rates({"EUR": 24.5})
 

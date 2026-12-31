@@ -4,6 +4,7 @@
 
     viewer/board.js        `const BOARD = {...}`: outline, copper, silkscreen
     viewer/parts3d.js      `const PARTS3D = {...}`: part bodies, see `parts3d`
+    viewer/bom.js          `const BOM = {...}`: priced parts list, see `parts_cost`
     viewer/schematic.pdf   every sheet, without KiCad's embedded JavaScript
     viewer/page.js         `const PAGE = {...}`: name, dates, and a hash of the
                            source of each section, for `out_of_date`
@@ -24,10 +25,10 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
-from kicad_claude.adapters import kicad_cli, kicad_python, parts3d, sch_editor, sch_io
+from kicad_claude.adapters import kicad_cli, kicad_python, parts3d, parts_cost, sch_editor, sch_io
 
-SECTIONS = ("layout", "schematic", "3d")
-FILES = {"layout": "board.js", "schematic": "schematic.pdf", "3d": "parts3d.js"}
+SECTIONS = ("layout", "schematic", "3d", "parts")
+FILES = {"layout": "board.js", "schematic": "schematic.pdf", "3d": "parts3d.js", "parts": "bom.js"}
 FORMAT = 1                      # raise when a data file changes shape: old exports turn stale
 PART_FIELDS = ("Reference", "Value", "Footprint", "MPN", "Manufacturer", "LCSC")
 TEMPLATE = Path(__file__).resolve().parent.parent / "data" / "project_page" / "index.html"
@@ -146,6 +147,14 @@ def _sources(section: str, sch: Path, pcb: Path) -> list[Path]:
     return sch_editor.hierarchy_sch_paths(sch) if section == "schematic" else [pcb]
 
 
+def _fingerprint(section: str, sch: Path, pcb: Path, prices: Path | None) -> str:
+    if section != "parts":
+        return _hash(_sources(section, sch, pcb), sch.parent)
+    # the fitted parts, not the board file: moving a track does not age the prices
+    parts = json.dumps(parts_cost.fitted(sch_io.parse_file(pcb))[0], sort_keys=True)
+    return hashlib.sha256(parts.encode() + prices.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
 def read_record(out_dir: Path) -> dict | None:
     """The PAGE record of an earlier export into `out_dir`."""
     path = out_dir / "viewer" / "page.js"
@@ -159,15 +168,18 @@ def read_record(out_dir: Path) -> dict | None:
         return None
 
 
-def status(out_dir: Path, sch: Path, pcb: Path) -> dict[str, str]:
-    """{section: "up to date" | "out of date" | "not exported"}."""
+def status(out_dir: Path, sch: Path, pcb: Path, prices: Path | None = None) -> dict[str, str]:
+    """{section: "up to date" | "out of date" | "not exported"}; a parts list
+    without its price file at hand is "unknown: give bom_csv"."""
     done = (read_record(out_dir) or {"sections": {}})["sections"]
     out = {}
     for s in SECTIONS:
         if s not in done or not (out_dir / "viewer" / FILES[s]).is_file():
             out[s] = "not exported"
+        elif s == "parts" and prices is None:
+            out[s] = "unknown: give bom_csv"
         else:
-            same = done[s]["source"] == _hash(_sources(s, sch, pcb), sch.parent)
+            same = done[s]["source"] == _fingerprint(s, sch, pcb, prices)
             out[s] = "up to date" if same else "out of date"
     return out
 
@@ -209,11 +221,14 @@ def _schematic_pdf(sch: Path, out: Path, timeout: float) -> dict:
 
 def export_sections(out_dir: Path, sch: Path, pcb: Path, name: str,
                     sections: list[str], shapes: dict | None = None,
-                    timeout: float = 120.0) -> dict:
+                    prices: Path | None = None, timeout: float = 120.0) -> dict:
     """Write the data files of `sections`, and `index.html` when there is none.
     `shapes` (see `parts3d.check_shapes`) are kept in the record for later runs."""
     if shapes is not None:
         parts3d.check_shapes(shapes)
+    if "parts" in sections and prices is None:
+        raise ProjectPageError("the parts section needs a price list: run "
+                               "enrich_bom_with_sourcing, or give bom_csv")
     if "3d" in sections and "layout" not in sections:
         sections = ["layout", *sections]       # the 3D view paints the board from board.js
     viewer, index = out_dir / "viewer", out_dir / "index.html"
@@ -226,7 +241,7 @@ def export_sections(out_dir: Path, sch: Path, pcb: Path, name: str,
         record = {"sections": {}}
     counts: dict = {}
     # hash first: an edit during the export then shows as out of date
-    sources = {s: _hash(_sources(s, sch, pcb), sch.parent) for s in sections}
+    sources = {s: _fingerprint(s, sch, pcb, prices) for s in sections}
     viewer.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".tmp-", dir=viewer) as tmp:
         for s in sections:
@@ -235,6 +250,8 @@ def export_sections(out_dir: Path, sch: Path, pcb: Path, name: str,
                 record["shapes"] = record.get("shapes", {}) if shapes is None else shapes
                 counts[s] = parts3d.export(pcb, sch_io.parse_file(pcb), target,
                                            record["shapes"], timeout)
+            elif s == "parts":
+                counts[s] = parts_cost.export(prices, sch_io.parse_file(pcb), target)
             else:
                 counts[s] = (_board_js(pcb, target, timeout) if s == "layout"
                              else _schematic_pdf(sch, target, timeout))
@@ -251,6 +268,8 @@ def export_sections(out_dir: Path, sch: Path, pcb: Path, name: str,
     if created:
         index.write_text(TEMPLATE.read_text(encoding="utf-8").replace("__NAME__", html.escape(name)),
                          encoding="utf-8", newline="\n")
-    old_page = "3d" in sections and "viewer/parts3d.js" not in index.read_text(encoding="utf-8")
-    return {"counts": counts, "index_created": created, "index_without_3d": old_page,
+    page_text = index.read_text(encoding="utf-8")
+    lacks = [n for s, n in (("3d", "3D view"), ("parts", "parts list"))
+             if s in sections and f"viewer/{FILES[s]}" not in page_text]
+    return {"counts": counts, "index_created": created, "index_lacks": lacks,
             "files": {f.name: f.stat().st_size for f in sorted(viewer.iterdir()) if f.is_file()}}

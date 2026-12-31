@@ -19,6 +19,7 @@ from __future__ import annotations
 import csv
 import logging
 import re
+from datetime import date
 from pathlib import Path
 
 from kicad_claude import state
@@ -71,6 +72,11 @@ _ERROR_ATTR = {
     "lcsc": "LCSCError",
 }
 
+
+#: The cheapest offer per BOM line; `export_project_page` reads them.
+BEST_COLUMNS = ("best_source", "best_sku", "best_mpn", "best_manufacturer", "best_buy_qty",
+                "best_unit_price", "best_line_total", "best_currency", "best_total",
+                "best_total_currency", "best_url")
 
 # Hits fetched per MPN, so the cheapest in-stock SKU can be picked.
 PICK_LIMIT = 10
@@ -556,7 +562,8 @@ def register(mcp) -> None:
         `not_exact` lists lines priced from a hit with another part number.
         `cheapest`: the cheapest usable offer per line over all sources, exact
         part numbers only, also as columns `best_source`, `best_sku`,
-        `best_buy_qty`, `best_line_total`, `best_currency`; with `by_source`
+        `best_buy_qty`, `best_unit_price`, `best_line_total`, `best_currency`,
+        `best_url`, and `best_total` in the target currency; with `by_source`
         and `maker_unchecked` (chosen lines with no Manufacturer to compare).
         `exchange_rates` gives the value of 1 unit of each currency in the
         target currency, which has rate 1; totals are then converted. Without
@@ -564,6 +571,8 @@ def register(mcp) -> None:
         ever assumed. Prices exclude VAT and shipping. `jlcpcb` quotes assembly
         prices: leave it out of `sources` when buying loose parts. `no_query`: lines with
         an empty `sourcing_field`; `rows_skipped`: rows past `max_rows`.
+        Columns `boards` and `quoted` (today) let `export_project_page` show
+        the file as a parts and cost list.
 
         `sources` is a list of: digikey, mouser, tme, farnell,
         jlcpcb, lcsc. The default is "mouser"; the others are opt-in. `jlcpcb` adds
@@ -635,8 +644,10 @@ def register(mcp) -> None:
                 if col not in fieldnames:
                     fieldnames.append(col)
 
-        fieldnames += [c for c in ("best_source", "best_sku", "best_buy_qty",
-                                   "best_line_total", "best_currency") if c not in fieldnames]
+        fieldnames += [c for c in (*BEST_COLUMNS, "boards", "quoted") if c not in fieldnames]
+        for row in rows:     # a BOM priced before must not keep its old offers
+            row.update(dict.fromkeys(BEST_COLUMNS, ""), boards=boards,
+                       quoted=date.today().isoformat())
 
         api_calls = 0
         totals = {name: _Total(rates, base) for name in names}
@@ -719,9 +730,16 @@ def register(mcp) -> None:
                 by_source[name] = by_source.get(name, 0) + 1
                 if not makers.same_maker(maker, hit.get("manufacturer", "")):
                     maker_unchecked.append(line)
+                currency = hit.get("currency") or ""
                 row.update(best_source=name, best_sku=hit.get("sku", ""),
-                           best_buy_qty=hit["buy_qty"], best_line_total=hit["line_total"],
-                           best_currency=hit.get("currency") or "")
+                           best_mpn=hit.get("mpn", ""),
+                           best_manufacturer=hit.get("manufacturer", ""),
+                           best_buy_qty=hit["buy_qty"], best_unit_price=hit["unit_price_at_qty"],
+                           best_line_total=hit["line_total"], best_currency=currency,
+                           best_url=hit.get("product_url", ""))
+                if currency in rates:
+                    row.update(best_total=round(hit["line_total"] * rates[currency], 4),
+                               best_total_currency=base)
 
         # Write the enriched CSV
         with out.open("w", encoding="utf-8", newline="") as f:

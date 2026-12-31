@@ -45,6 +45,13 @@ section{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding-top:12
 .tip{position:absolute;z-index:2;pointer-events:none;background:#fff;color:#17202b;font:.82rem var(--mono);padding:4px 8px;border-radius:4px;max-width:260px}
 .pcb-row{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
 @media (max-width:900px){.pcb-row{grid-template-columns:minmax(0,1fr)}}
+.table{overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:8px}
+.table table{border-collapse:collapse;width:100%;min-width:760px;font-size:.88rem}
+.table th,.table td{text-align:left;vertical-align:top;padding:7px 10px;border-bottom:1px solid var(--line)}
+.table tfoot td{font-weight:600;border-bottom:0}
+.table .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.table .refs{font:.82rem var(--mono);min-width:110px;max-width:190px;overflow-wrap:anywhere}
+.table small{display:block;color:var(--muted)} .table a{color:var(--accent)}
 .info{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:14px;display:grid;gap:8px;font-size:.9rem;overflow-wrap:anywhere;max-height:480px;overflow-y:auto}
 .info dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0}
 .info dt{color:var(--muted)} .info dd{margin:0}
@@ -58,7 +65,7 @@ section{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding-top:12
     <h1>__NAME__</h1>
     <p id="about"><!-- What the board does, in two sentences. --></p>
   </header>
-  <nav class="toc" aria-label="Sections"><a href="#schematic">Schematic</a><a href="#layout">PCB layout</a><a href="#board3d">3D view</a></nav>
+  <nav class="toc" aria-label="Sections"><a href="#schematic">Schematic</a><a href="#layout">PCB layout</a><a href="#board3d">3D view</a><a href="#parts">Parts and cost</a></nav>
 
   <!-- Project sections (function model, block diagram, ...) go here, each with its link in the nav above. -->
 
@@ -83,20 +90,27 @@ section{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding-top:12
     <div class="bar"><button class="btn" type="button" data-look="angle">Angled</button><button class="btn" type="button" data-look="front">Front edge</button><button class="btn" type="button" data-look="top">Top</button><button class="btn" type="button" data-look="bottom">Bottom</button><button class="btn" type="button" data-view="b3d" data-do="in">Zoom in</button><button class="btn" type="button" data-view="b3d" data-do="out">Zoom out</button><button class="btn" type="button" data-view="b3d" data-do="full">Full screen</button></div>
     <div class="view" id="b3d" tabindex="0" role="application" aria-label="3D view of the board. Arrow keys turn, plus and minus zoom, 0 resets."><div class="msg">Loading the 3D view…</div><div id="b3dtip" class="tip" hidden></div></div>
   </section>
+
+  <section id="parts" hidden>
+    <div><h2>Parts and cost</h2><p id="bomsum"></p></div>
+    <div class="table" id="bom" tabindex="0" role="region" aria-label="Parts list, scrolls sideways on narrow screens">Loading the parts list…</div>
+    <p id="bomshops"></p>
+  </section>
 </div>
 
 <script src="viewer/page.js"></script>
 <script src="viewer/board.js"></script>
 <script src="viewer/parts3d.js"></script>
+<script src="viewer/bom.js"></script>
 <script>
 "use strict";
 /* ---------- sections that were exported, with their dates ---------- */
-const DONE = typeof PAGE === "undefined" ? {schematic:{}, layout:{}, "3d":{}} : PAGE.sections;   // page.js missing: show the viewers' own messages
-for (const [id, key] of [["schematic", "schematic"], ["layout", "layout"], ["board3d", "3d"]]){
+const DONE = typeof PAGE === "undefined" ? {schematic:{}, layout:{}, "3d":{}, parts:{}} : PAGE.sections;   // page.js missing: show the viewers' own messages
+for (const [id, key] of [["schematic", "schematic"], ["layout", "layout"], ["board3d", "3d"], ["parts", "parts"]]){
   const s = DONE[key];
   document.getElementById(id).hidden = !s;
   document.querySelector(`.toc a[href="#${id}"]`).hidden = !s;
-  if (s?.date) document.querySelector(`[data-date="${id}"]`).textContent = `State of ${s.date}.`;
+  if (s?.date && id !== "parts") document.querySelector(`[data-date="${id}"]`).textContent = `State of ${s.date}.`;
 }
 
 /* ---------- pan and zoom, shared by the schematic and the layout ---------- */
@@ -420,11 +434,39 @@ async function start3D(){
   window.b3dTest = {look, pick, cam, parts, gl, redraw, scene, T, bounds};       // for the page check
   el.dataset.ready = 1;
 }
+/* ---------- parts and cost: viewer/bom.js ---------- */
+function startParts(){
+  const box = document.getElementById("bom");
+  if (typeof BOM === "undefined"){ box.textContent = "The parts list could not be loaded. Reload the page to try again."; return; }
+  const money = v => v.toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:2}), list = o => Object.entries(o).map(([c, v]) => `${money(v)} ${c}`).join(" + ");
+  const el = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls; n.append(...kids); return n; };
+  const row = (cell, ...cells) => el("tr", "", ...cells.map(([cls, ...kids]) => el(cell, cls, ...kids)));
+  const shop = l => { if (!l.url) return l.shop; const a = el("a", "", l.shop); a.href = l.url; a.target = "_blank"; a.rel = "noopener"; return a; };
+  const unit = v => v.toLocaleString("en-US", {maximumSignificantDigits:Math.max(4, String(Math.floor(v)).length + 2)});
+  const body = el("tbody"); let open = 0;
+  for (const l of BOM.lines){
+    const title = (l.v !== "~" && l.v) || l.mpn || "–", about = [title === l.mpn ? "" : l.mpn, l.mfr, l.note].filter(Boolean).join(", ");
+    const part = ["", title, el("small", "", about)];
+    const refs = ["refs", l.refs.join(", "), ...(l.off ? [el("small", "", "not on the board")] : [])];
+    if (l.sum === undefined){ open++; body.append(row("td", refs, part, ["n", l.need], ["", "no offer"], ["n"])); continue; }
+    const [, cur] = l.own || [0, l.cur];
+    body.append(row("td", refs, part, ["n", l.need], ["", shop(l), el("small", "", l.sku)], ["n", `${money(l.sum)} ${l.cur}`, el("small", "", `${l.buy} × ${unit(l.unit)} ${cur}`)]));
+  }
+  box.replaceChildren(el("table", "", el("thead", "", row("th", ["", "Refs"], ["", "Part"], ["n", "Needed"], ["", "Buy from"], ["n", "Price"])), body,
+    el("tfoot", "", row("td", ["", "Total"], [""], ["n"], [""], ["n", list(BOM.totals)]))));
+  const per = Object.fromEntries(Object.entries(BOM.totals).map(([c, v]) => [c, v/BOM.boards])), many = BOM.boards > 1;
+  document.getElementById("bomsum").textContent = `Quoted ${BOM.quoted}, without VAT and shipping: ${list(BOM.totals) || "no prices"} for ${BOM.boards} ${many ? "boards" : "board"}` + (many && open < BOM.lines.length ? `, ${list(per)} per board.` : ".") + " Each line shows the cheapest offer found." + (open ? ` ${open} ${open > 1 ? "lines have" : "line has"} no offer and ${open > 1 ? "are" : "is"} not in the total.` : "");
+  document.getElementById("bomshops").textContent = BOM.shops.map(([n, c, k, v]) => `${n}: ${k} ${k > 1 ? "lines" : "line"}, ${money(v)} ${c}`).join(" · ");
+  box.dataset.ready = 1;
+}
+
 (async () => {
   // one more try for a data file that a poor connection dropped
   if (DONE.layout && typeof BOARD === "undefined") await load("viewer/board.js?again").catch(() => {});
   if (DONE["3d"] && typeof PARTS3D === "undefined") await load("viewer/parts3d.js?again").catch(() => {});
+  if (DONE.parts && typeof BOM === "undefined") await load("viewer/bom.js?again").catch(() => {});
   if (DONE.layout) startLayout();
+  if (DONE.parts) startParts();
   if (DONE["3d"]) start3D();
 })();
 </script>
