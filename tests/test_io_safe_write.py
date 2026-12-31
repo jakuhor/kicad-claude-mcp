@@ -361,13 +361,15 @@ RAW_WRITERS_ALLOWED = {
     "adapters/design_diff.py",        # git snapshots into a temp folder
     "adapters/digikey.py",            # OAuth token cache
     "adapters/kicad_python.py",       # pad map handed to KiCAD's Python
+    "adapters/project_page.py",       # HTML page and its data files, never a KiCAD file
     "adapters/render2d.py",           # PNG renders
     "adapters/spice_auto.py",         # generated SPICE decks
     "adapters/spice_backends.py",     # SPICE decks in a temp / fab folder
     "indexer/kicad_libs.py",          # library index cache
     "state.py",                       # session memory (active project) in the cache
     "templates/blank.py",             # new project / sheet files, refuses to overwrite
-    "tools/pcb/routing.py",           # pour-less board copy in a temp folder (DSN export)
+    "tools/pcb/routing.py",           # pour-less board copy in a temp folder (DSN export);
+                                      # widen_to_min, inside safe_write.guard_external
     "tools/sim.py",                   # SPICE driver deck
     "tools/sourcing/bom.py",          # fab BOM / CPL CSV outputs
 }

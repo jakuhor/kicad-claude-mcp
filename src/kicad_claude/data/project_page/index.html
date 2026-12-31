@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>__NAME__</title>
+<!-- Starter page of export_project_page. It is yours to edit: later exports replace only the files in viewer/. -->
+<style>
+:root{
+  --bg:#f3f5f8; --surface:#ffffff; --fg:#17202b; --muted:#5b6878; --line:#d6dce4; --accent:#2f6fd0;
+  --font:system-ui,"Segoe UI",sans-serif; --mono:ui-monospace,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#11161d; --surface:#18202a; --fg:#e4e9ef; --muted:#93a0af; --line:#2b3542; --accent:#6da0f0; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#11161d; --surface:#18202a; --fg:#e4e9ef; --muted:#93a0af; --line:#2b3542; --accent:#6da0f0; color-scheme:dark}
+*{box-sizing:border-box}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--font)}
+.wrap{max-width:1180px;margin:0 auto;padding:28px max(16px,env(safe-area-inset-right,0px)) 56px max(16px,env(safe-area-inset-left,0px));display:grid;grid-template-columns:minmax(0,1fr);gap:36px}
+h1,h2,h3,p{margin:0}
+h1{font-size:2rem;line-height:1.15;overflow-wrap:anywhere} h2{font-size:1.35rem;line-height:1.15}
+p{max-width:68ch;color:var(--muted)}
+section{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding-top:12px;border-top:1px solid var(--line)}
+[hidden]{display:none!important}
+.toc{position:sticky;top:0;z-index:5;display:flex;gap:4px;overflow-x:auto;background:var(--bg);border-bottom:1px solid var(--line);padding-block:6px}
+.toc a{flex:none;color:var(--fg);text-decoration:none;font-weight:500;padding:9px 12px;border-radius:6px}
+.toc a:hover{background:var(--surface)}
+.btn{font:500 .85rem var(--font);border:1px solid var(--line);background:var(--surface);color:var(--fg);border-radius:6px;padding:6px 12px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bar label{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:6px 10px;font-size:.85rem;cursor:pointer}
+.bar label i{width:12px;height:12px;border-radius:3px;background:var(--c)}
+.bar input[type=search]{font:16px var(--font);color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 10px;width:min(100%,240px)}
+.view{position:relative;aspect-ratio:1.42;width:100%;max-height:80vh;min-height:280px;border:1px solid var(--line);border-radius:8px;overflow:hidden;touch-action:none;cursor:grab;background:#f5f4ef}
+.view:active{cursor:grabbing}
+.view:focus{outline:2px solid var(--accent);outline-offset:2px}
+.view:fullscreen{height:100vh;max-height:none;aspect-ratio:auto;border-radius:0}
+.view canvas{position:absolute;inset:0;width:100%;height:100%;transform-origin:0 0}
+.view .msg{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:20px;color:#444}
+.view iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+#pcb{background:#0c1218;aspect-ratio:1.6} #pcb .msg{color:#c9d2dc}
+.tip{position:absolute;z-index:2;pointer-events:none;background:#fff;color:#17202b;font:.82rem var(--mono);padding:4px 8px;border-radius:4px;max-width:260px}
+.pcb-row{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
+@media (max-width:900px){.pcb-row{grid-template-columns:minmax(0,1fr)}}
+.info{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:14px;display:grid;gap:8px;font-size:.9rem;overflow-wrap:anywhere;max-height:480px;overflow-y:auto}
+.info dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0}
+.info dt{color:var(--muted)} .info dd{margin:0}
+.info .links{display:flex;flex-wrap:wrap;gap:5px}
+.info .links button{font:.82rem var(--mono);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:4px 7px;cursor:pointer}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>__NAME__</h1>
+    <p id="about"><!-- What the board does, in two sentences. --></p>
+  </header>
+  <nav class="toc" aria-label="Sections"><a href="#schematic">Schematic</a><a href="#layout">PCB layout</a></nav>
+
+  <!-- Project sections (function model, block diagram, ...) go here, each with its link in the nav above. -->
+
+  <section id="schematic" hidden>
+    <div><h2>Schematic</h2><p><span data-date="schematic"></span> Drag to move. Click the drawing first, then the wheel zooms; Esc gives the wheel back to the page.</p></div>
+    <div class="bar" id="schbar"><select class="btn" id="schpage" aria-label="Sheet" hidden></select><button class="btn" type="button" data-view="sch" data-do="in">Zoom in</button><button class="btn" type="button" data-view="sch" data-do="out">Zoom out</button><button class="btn" type="button" data-view="sch" data-do="fit">Fit</button><button class="btn" type="button" data-view="sch" data-do="full">Full screen</button></div>
+    <div class="view" id="sch" tabindex="0" role="application" aria-label="Schematic. Arrow keys move, plus and minus zoom, 0 fits."><div class="msg">Loading the schematic…</div></div>
+  </section>
+
+  <section id="layout" hidden>
+    <div><h2>PCB layout</h2><p><span id="pcbsize"></span> <span data-date="layout"></span> Click a pad, track or part to highlight its net; the wheel zooms after a click.</p></div>
+    <div class="bar" id="pcblayers"></div>
+    <div class="bar"><input type="search" id="pcbfind" list="pcbnames" placeholder="Find part or net" aria-label="Find part or net" autocomplete="off"><datalist id="pcbnames"></datalist><button class="btn" type="button" data-view="pcb" data-do="in">Zoom in</button><button class="btn" type="button" data-view="pcb" data-do="out">Zoom out</button><button class="btn" type="button" data-view="pcb" data-do="fit">Fit</button><button class="btn" type="button" data-view="pcb" data-do="full">Full screen</button><button class="btn" type="button" id="pcbflip">View from back</button></div>
+    <div class="pcb-row">
+      <div class="view" id="pcb" tabindex="0" role="application" aria-label="PCB layout. Arrow keys move, plus and minus zoom, 0 fits."><div class="msg">Loading the layout…</div><div id="pcbtip" class="tip" hidden></div></div>
+      <div class="info" id="pcbinfo" aria-live="polite"></div>
+    </div>
+  </section>
+</div>
+
+<script src="viewer/page.js"></script>
+<script src="viewer/board.js"></script>
+<script>
+"use strict";
+/* ---------- sections that were exported, with their dates ---------- */
+const DONE = typeof PAGE === "undefined" ? {schematic:{}, layout:{}} : PAGE.sections;   // page.js missing: show the viewers' own messages
+for (const id of ["schematic", "layout"]){
+  const s = DONE[id];
+  document.getElementById(id).hidden = !s;
+  document.querySelector(`.toc a[href="#${id}"]`).hidden = !s;
+  if (s?.date) document.querySelector(`[data-date="${id}"]`).textContent = `State of ${s.date}.`;
+}
+
+/* ---------- pan and zoom, shared by the schematic and the layout ---------- */
+function panZoom(el, w, h, draw, onTap, onHover){
+  const v = {k:1, x:0, y:0, flip:false}; let raf = 0;
+  const redraw = () => { raf ||= requestAnimationFrame(() => { raf = 0; draw(v); }); };
+  const fitK = () => Math.min(el.clientWidth / w, el.clientHeight / h) * .97;
+  const fit = () => { v.k = fitK(); v.x = (el.clientWidth - w*v.k)/2; v.y = (el.clientHeight - h*v.k)/2; redraw(); };
+  const zoom = (f, px = el.clientWidth/2, py = el.clientHeight/2) => {
+    const k = Math.min(Math.max(v.k*f, fitK()*.6), fitK()*60); f = k/v.k;
+    v.x = px - (px - v.x)*f; v.y = py - (py - v.y)*f; v.k = k; redraw();
+  };
+  const at = e => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const toDoc = ([px, py]) => [(px - v.x)/v.k, (py - v.y)/v.k];
+  const pts = new Map(); let moved = 0;
+  el.addEventListener("pointerdown", e => { if (e.button) return; el.focus({preventScroll:true}); el.setPointerCapture(e.pointerId); if (!pts.size) moved = 0; pts.set(e.pointerId, at(e)); });
+  el.addEventListener("pointermove", e => {
+    const p = at(e), o = pts.get(e.pointerId);
+    if (!o){ onHover?.(toDoc(p), p); return; }
+    const other = [...pts].find(([id]) => id !== e.pointerId)?.[1];
+    if (other){ const d = (a,b) => Math.hypot(a[0]-b[0], a[1]-b[1]) || 1; zoom(d(p,other)/d(o,other), other[0], other[1]); moved = 99; }
+    else { v.x += p[0]-o[0]; v.y += p[1]-o[1]; moved += Math.abs(p[0]-o[0]) + Math.abs(p[1]-o[1]); redraw(); }
+    pts.set(e.pointerId, p);
+  });
+  el.addEventListener("pointerup", e => { if (pts.delete(e.pointerId) && moved < 5) onTap?.(toDoc(at(e))); });
+  el.addEventListener("pointercancel", e => pts.delete(e.pointerId));
+  el.addEventListener("pointerleave", () => onHover?.(null));
+  // the page keeps its own scrolling until the viewer is clicked (or Ctrl is held)
+  el.addEventListener("wheel", e => { if (!e.ctrlKey && document.activeElement !== el) return; e.preventDefault(); zoom(Math.exp(-e.deltaY*(e.deltaMode ? .05 : .0015)), ...at(e)); }, {passive:false});
+  el.addEventListener("keydown", e => {
+    if (e.target !== el) return;
+    const s = 60, m = {ArrowLeft:[s,0], ArrowRight:[-s,0], ArrowUp:[0,s], ArrowDown:[0,-s]}[e.key];
+    if (m){ v.x += m[0]; v.y += m[1]; redraw(); }
+    else if (e.key === "+" || e.key === "=") zoom(1.3); else if (e.key === "-") zoom(1/1.3);
+    else if (e.key === "0") fit(); else if (e.key === "Escape") el.blur(); else return;
+    e.preventDefault();
+  });
+  let sized = false;
+  new ResizeObserver(() => { if (!el.clientWidth) return; sized ? redraw() : (sized = true, fit()); }).observe(el);
+  document.addEventListener("fullscreenchange", () => setTimeout(fit, 60));
+  return {v, fit, zoom, redraw, resize(a, b){ w = a; h = b; fit(); }, center(x, y, k){ v.k = k; v.x = el.clientWidth/2 - x*k; v.y = el.clientHeight/2 - y*k; redraw(); }};
+}
+function sizeCanvas(c, el){
+  const r = Math.min(devicePixelRatio || 1, 2), w = Math.round(el.clientWidth*r), h = Math.round(el.clientHeight*r);
+  if (c.width !== w || c.height !== h){ c.width = w; c.height = h; } return r;
+}
+function wireButtons(name, pz, el){
+  document.querySelectorAll(`[data-view="${name}"]`).forEach(b => b.onclick = () => ({
+    in: () => pz.zoom(1.5), out: () => pz.zoom(1/1.5), fit: pz.fit,
+    full: () => (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen?.())?.catch?.(() => {}),
+  })[b.dataset.do]());
+}
+
+/* ---------- schematic: viewer/schematic.pdf drawn by pdf.js (a hosted page cannot embed a PDF) ---------- */
+const load = src => new Promise((ok, no) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => no(new Error(`cannot load ${src}`)); document.head.append(s); });
+async function startSchematic(){
+  const el = document.getElementById("sch"), msg = el.querySelector(".msg"), url = "viewer/schematic.pdf";
+  if (location.protocol === "file:"){   // opened from disk: fetch is blocked there, the browser's own PDF viewer works
+    const f = document.createElement("iframe"); f.src = url; f.title = "Schematic PDF"; el.replaceChildren(f);
+    document.getElementById("schbar").hidden = true; return;
+  }
+  try {
+    const cdn = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+    await load(cdn + "pdf.min.js"); await load(cdn + "pdf.worker.min.js");
+    const doc = await pdfjsLib.getDocument({data:await (await fetch(url)).arrayBuffer(), isEvalSupported:false}).promise;
+    let page = await doc.getPage(1), cv = document.createElement("canvas"), shown = null, timer = 0, task = null;
+    const size = () => { const {width, height} = page.getViewport({scale:1}); return [width, height]; };
+    el.prepend(cv); msg.remove();
+    const crisp = async v => {
+      const c = document.createElement("canvas"), r = sizeCanvas(c, el), s = {...v}, from = page;
+      task?.cancel();
+      task = page.render({canvasContext:c.getContext("2d"), viewport:page.getViewport({scale:s.k*r, offsetX:s.x*r, offsetY:s.y*r})});
+      try { await task.promise; } catch { return; }          // cancelled by a newer view
+      if (from !== page) return;
+      cv.replaceWith(c); cv = c; shown = s; place(pz.v); el.dataset.ready = page.pageNumber;
+    };
+    const place = v => { if (shown) cv.style.transform = `translate(${v.x - shown.x*v.k/shown.k}px,${v.y - shown.y*v.k/shown.k}px) scale(${v.k/shown.k})`; };
+    const pz = panZoom(el, ...size(), v => { place(v); clearTimeout(timer); timer = setTimeout(() => crisp(v), shown ? 130 : 0); });
+    const pick = document.getElementById("schpage"); pick.hidden = doc.numPages < 2;
+    for (let n = 1; n <= doc.numPages; n++) pick.append(new Option(`Sheet ${n} of ${doc.numPages}`, n));
+    pick.onchange = async () => { page = await doc.getPage(+pick.value); pz.resize(...size()); };
+    wireButtons("sch", pz, el);
+  } catch (e){ msg.textContent = "The schematic could not be loaded. Reload the page to try again."; console.error(e); }
+}
+if (DONE.schematic) startSchematic();
+
+/* ---------- layout: viewer/board.js. Board text goes in as text, never as HTML. ---------- */
+function startLayout(){
+  const el = document.getElementById("pcb"), info = document.getElementById("pcbinfo"), tip = document.getElementById("pcbtip");
+  if (typeof BOARD === "undefined"){ el.querySelector(".msg").textContent = "The layout data could not be loaded. Reload the page to try again."; return; }
+  el.querySelector(".msg").remove();
+  const cv = el.appendChild(document.createElement("canvas")), g = cv.getContext("2d");
+  const B = BOARD, NAME = B.layers, LAST = NAME.length - 1, INNER = ["#7fc87f","#d9a13b","#b48be0","#4fc3c3","#d977a8","#a8b545"];
+  const COLOR = NAME.map((_, l) => l === 0 ? "#e0524a" : l === LAST ? "#4d8fe8" : INNER[(l - 1) % INNER.length]);
+  const abs = f => { const o = []; let x = 0, y = 0; for (let i = 0; i < f.length; i += 2) o.push([x += f[i], y += f[i+1]]); return o; };
+  const path = list => { const p = new Path2D(); for (const poly of list){ poly.forEach(([x,y],i) => i ? p.lineTo(x,y) : p.moveTo(x,y)); p.closePath(); } return p; };
+  const edge = B.edge.map(abs), edgeP = path(edge), silkP = B.silk.map(s => s.map(q => path([abs(q)])));
+  const lim = (list, k) => list.reduce(([a, b], q) => [Math.min(a, q[k]), Math.max(b, q[k])], [Infinity, -Infinity]);
+  const [x0, x1] = lim(edge.flat(), 0), [y0, y1] = lim(edge.flat(), 1), M = 150;      // 1.5 mm margin
+  const X0 = x0 - M, Y0 = y0 - M, W = x1 - x0 + 2*M, H = y1 - y0 + 2*M;
+  document.getElementById("pcbsize").textContent = `${(x1 - x0)/100} × ${(y1 - y0)/100} mm, ${NAME.length} copper ${NAME.length > 1 ? "layers" : "layer"}${B.rev ? `, revision ${B.rev}` : ""}.`;
+  const zones = B.zones.map(([l,n,p]) => ({l, n, p:path(p.map(abs))}));
+  const pads = B.pads.map(([i,num,n,ls,p,h]) => ({i, num, n, ls, p:path(p.map(abs)), h}));
+  const parts = B.parts.map(q => { const b = q.box.flatMap(abs), x = lim(b, 0), y = lim(b, 1); return {...q, p:path(q.box.map(abs)), mid:[(x[0]+x[1])/2, (y[0]+y[1])/2], area:(x[1]-x[0])*(y[1]-y[0])}; });
+  const on = {l:NAME.map((_, l) => l === 0 || l === LAST), pour:false, silk:true}, sel = {net:-1, part:-1};
+  const label = i => i < 0 ? "no net" : B.nets[i].n;
+  const front = NAME.map((_, l) => l);                                                // nearest layer first
+  const order = back => back ? [...front].reverse() : front;
+
+  const track = t => { g.lineWidth = t[5]; g.beginPath(); g.moveTo(t[1],t[2]); g.lineTo(t[3],t[4]); g.stroke(); };
+  function drawLayer(l, only){
+    const lit = i => only < 0 || i === only; g.strokeStyle = g.fillStyle = COLOR[l];
+    if (on.pour){ const a = g.globalAlpha; g.globalAlpha = a*(only < 0 ? .3 : .55); for (const z of zones) if (z.l === l && lit(z.n)) g.fill(z.p, "evenodd"); g.globalAlpha = a; }
+    for (const t of B.tracks) if (t[0] === l && lit(t[6])) track(t);
+    for (const p of pads) if (p.ls.includes(l) && lit(p.n)) g.fill(p.p);
+  }
+  function draw(v){
+    const r = sizeCanvas(cv, el), back = v.flip;
+    g.setTransform(1,0,0,1,0,0); g.fillStyle = "#0c1218"; g.fillRect(0,0,cv.width,cv.height);
+    // seen from the back the board is mirrored left to right
+    back ? g.setTransform(-v.k*r,0,0,v.k*r,(v.x + (W + X0)*v.k)*r,(v.y - Y0*v.k)*r) : g.setTransform(v.k*r,0,0,v.k*r,(v.x - X0*v.k)*r,(v.y - Y0*v.k)*r);
+    g.lineCap = "round"; g.globalAlpha = 1; g.fillStyle = "#16242b"; g.fill(edgeP, "evenodd");
+    const far = [...order(back)].reverse(), hl = sel.net >= 0;
+    g.globalAlpha = hl ? .22 : .85; for (const l of far) if (on.l[l]) drawLayer(l, -1);
+    if (hl){ g.globalAlpha = 1; for (const l of far) if (on.l[l]) drawLayer(l, sel.net); }
+    if (on.l.some(Boolean)) for (const [x,y,d,h,n] of B.vias){
+      g.globalAlpha = hl && n !== sel.net ? .25 : 1;
+      g.fillStyle = "#c9b37a"; g.beginPath(); g.arc(x,y,d/2,0,7); g.fill(); g.fillStyle = "#0c1218"; g.beginPath(); g.arc(x,y,h/2,0,7); g.fill();
+    }
+    g.globalAlpha = 1; g.fillStyle = "#0c1218";
+    for (const {h:[x,y,w,ht,a]} of pads) if (w){ g.beginPath(); g.ellipse(x,y,w/2,ht/2,-a*Math.PI/180,0,7); g.fill(); }
+    g.lineWidth = 12; g.strokeStyle = "#e8d44d"; g.stroke(edgeP);
+    if (on.silk){ g.globalAlpha = .9; g.fillStyle = "#eef2f5"; for (const q of silkP[back ? 1 : 0]) g.fill(q); g.globalAlpha = 1; }
+    if (sel.part >= 0){ g.strokeStyle = "#fff"; g.fillStyle = "rgba(255,255,255,.12)"; g.lineWidth = 2.5/v.k; g.fill(parts[sel.part].p); g.stroke(parts[sel.part].p); }
+  }
+  const pz = panZoom(el, W, H, draw, d => { const h = hit(d); choose(h?.net ?? -1, h?.part ?? -1); }, (d, p) => {
+    const h = d && hit(d); tip.hidden = !h; if (!h) return;
+    tip.textContent = h.text; tip.style.left = Math.min(p[0] + 14, el.clientWidth - tip.offsetWidth - 6) + "px"; tip.style.top = Math.min(p[1] + 14, el.clientHeight - tip.offsetHeight - 6) + "px";
+  });
+  const probe = document.createElement("canvas").getContext("2d");
+  function hit([dx, dy]){
+    const x = (pz.v.flip ? W - dx : dx) + X0, y = dy + Y0, tol = 4/pz.v.k, inside = p => probe.isPointInPath(p, x, y, "evenodd");
+    const seen = order(pz.v.flip).filter(l => on.l[l]), side = +pz.v.flip;
+    const pad = pads.filter(p => (p.h[2] || p.ls.some(l => on.l[l])) && inside(p.p)).sort((a, b) => seen.indexOf(seen.find(l => a.ls.includes(l))) - seen.indexOf(seen.find(l => b.ls.includes(l))))[0];
+    if (pad) return {net:pad.n, part:pad.i, text:`${parts[pad.i].r} pad ${pad.num || "–"} · ${label(pad.n)}`};
+    const via = seen.length && B.vias.find(q => Math.hypot(q[0]-x, q[1]-y) <= q[2]/2 + tol);
+    if (via) return {net:via[4], part:-1, text:`via · ${label(via[4])}`};
+    for (const l of seen){
+      const t = B.tracks.find(t => { if (t[0] !== l) return false; const [,x1,y1,x2,y2,w] = t, L = (x2-x1)**2 + (y2-y1)**2, s = L ? Math.max(0, Math.min(1, ((x-x1)*(x2-x1) + (y-y1)*(y2-y1))/L)) : 0; return Math.hypot(x-x1-s*(x2-x1), y-y1-s*(y2-y1)) <= w/2 + tol; });
+      if (t) return {net:t[6], part:-1, text:`${label(t[6])} · ${NAME[l]} · ${t[5]/100} mm`};
+    }
+    const part = parts.map((q, i) => i).filter(i => parts[i].back === side && inside(parts[i].p)).sort((a, b) => parts[a].area - parts[b].area)[0];
+    if (part !== undefined) return {net:-1, part, text:`${parts[part].r} · ${parts[part].v}`};
+    if (on.pour) for (const l of seen){ const z = zones.find(z => z.l === l && inside(z.p)); if (z) return {net:z.n, part:-1, text:`${label(z.n)} pour · ${NAME[l]}`}; }
+    return null;
+  }
+
+  const node = (tag, text) => { const n = document.createElement(tag); n.textContent = text; return n; };
+  const facts = rows => { const d = document.createElement("dl"); for (const [k,v] of rows) if (v) d.append(node("dt",k), node("dd",v)); return d; };
+  const links = list => { const d = document.createElement("div"); d.className = "links"; for (const [t,fn] of list){ const b = node("button",t); b.type = "button"; b.onclick = fn; d.append(b); } return d; };
+  function choose(net, part, jump){
+    sel.net = net; sel.part = part; info.replaceChildren();
+    if (part >= 0){
+      const q = parts[part], mine = pads.filter(p => p.i === part && p.num);
+      info.append(node("h3", q.r), facts([["Value",q.v],["MPN",q.mpn],["Maker",q.mfr],["LCSC",q.lcsc],["Footprint",q.f],["Side",q.back ? "Back" : "Front"],["Fitted",q.dnp ? "No (DNP)" : ""]]));
+      if (mine.length) info.append(node("span","Pads and nets"), links([...new Map(mine.map(p => [p.num + " " + p.n, p])).values()].map(p => [`${p.num} ${label(p.n)}`, () => choose(p.n, -1)])));
+      if (jump){ if (!!q.back !== pz.v.flip) flip(); const cx = q.mid[0] - X0; pz.center(pz.v.flip ? W - cx : cx, q.mid[1] - Y0, Math.max(pz.v.k, el.clientWidth/3000)); }
+    }
+    if (net >= 0){
+      const ts = B.tracks.filter(t => t[6] === net), len = ts.reduce((s,t) => s + Math.hypot(t[3]-t[1], t[4]-t[2]), 0)/100;
+      const mine = pads.filter(p => p.n === net);
+      info.append(node("h3", label(net)), facts([["Class",B.nets[net].c],["Tracks",ts.length ? `${len.toFixed(1)} mm in total` : ""],["Widths",ts.length ? [...new Set(ts.map(t => t[5]/100))].sort((a,b) => a-b).join(", ") + " mm" : ""],["Layers",NAME.filter((_,l) => ts.some(t => t[0] === l) || zones.some(z => z.l === l && z.n === net)).join(", ")],["Vias",String(B.vias.filter(q => q[4] === net).length)]]));
+      info.append(node("span",`${mine.length} pads`), links(mine.slice(0,60).map(p => [`${parts[p.i].r}.${p.num}`, () => choose(-1, p.i, true)])));
+      if (mine.length > 60) info.append(node("span",`and ${mine.length - 60} more`));
+      if (jump) pz.fit();
+    }
+    if (net < 0 && part < 0) info.append(node("h3","Nothing selected"), node("span",`${parts.length} parts, ${B.nets.length} nets, ${B.vias.length} vias. Click a pad, track or part, or search for a reference or net name.`));
+    pz.redraw();
+  }
+
+  const bar = document.getElementById("pcblayers");
+  const toggle = (text, color, get, set) => { const l = document.createElement("label"), c = document.createElement("input"), i = document.createElement("i"); c.type = "checkbox"; c.checked = get(); i.style.setProperty("--c", color); c.onchange = () => { set(c.checked); pz.redraw(); }; l.append(c, i, text); bar.append(l); };
+  NAME.forEach((n,l) => toggle(n, COLOR[l], () => on.l[l], x => on.l[l] = x));
+  toggle("Copper pours", "#8a949e", () => on.pour, x => on.pour = x);
+  toggle("Silkscreen", "#dfe5ea", () => on.silk, x => on.silk = x);
+  const flipButton = document.getElementById("pcbflip");
+  const flip = () => { pz.v.flip = !pz.v.flip; flipButton.textContent = pz.v.flip ? "View from front" : "View from back"; pz.fit(); };
+  flipButton.onclick = flip;
+  const find = document.getElementById("pcbfind"), names = document.getElementById("pcbnames");
+  for (const n of [...parts.map(q => q.r), ...B.nets.map(n => n.n)]) names.append(new Option("", n));
+  find.oninput = () => {
+    const s = find.value.trim().toUpperCase(); if (!s) return choose(-1,-1);
+    const p = parts.findIndex(q => q.r.toUpperCase() === s), n = B.nets.findIndex(q => q.n.toUpperCase() === s || q.n.toUpperCase() === "/" + s);
+    if (p >= 0) choose(-1, p, true); else if (n >= 0) choose(n, -1, true);
+  };
+  wireButtons("pcb", pz, el); choose(-1,-1);
+  window.pcbTest = {pz, hit, choose, sel, on, X0, Y0, W, H, parts, pads};   // for the page check
+  el.dataset.ready = 1;
+}
+if (DONE.layout) startLayout();
+</script>
+</body>
+</html>

@@ -1,12 +1,12 @@
 # kicad-claude-mcp
 
 > Design KiCAD PCBs from natural language. An MCP server that gives Claude
-> Code (or any MCP client) **155 tools**, loaded in groups on demand, to drive a complete PCB workflow —
+> Code (or any MCP client) **156 tools**, loaded in groups on demand, to drive a complete PCB workflow —
 > schematic capture, library management, PCB layout, autorouting, design
 > review against the parts' datasheets, sourcing, manufacturing outputs,
 > signal-integrity calculations, RF design, and more.
 
-**155 MCP tools in 11 on-demand sets · 1187 tests (1096 fast, 80 acceptance, 11 network) · headless from idea to gerbers**
+**156 MCP tools in 11 on-demand sets · 1191 tests (1099 fast, 81 acceptance, 11 network) · headless from idea to gerbers**
 
 The server edits `.kicad_sch` / `.kicad_pcb` / `.kicad_pro` files directly, in
 KiCAD 10's own formatting — one added wire is a ten-line git diff, not a
@@ -191,7 +191,7 @@ all sets together about 20k, against 36.6k before the rework).
 | `sim` | SPICE export, ngspice / LTspice runs, subcircuit simulation |
 | `datasheets` | datasheet download, extraction cache, specs |
 | `sourcing` | distributor availability and keyword search, vendor parts, BOM enrichment and diff, field write-back |
-| `fab` | Gerber/drill/pos/BOM/STEP/render exports, fab package, panelization |
+| `fab` | Gerber/drill/pos/BOM/STEP/render exports, fab package, panelization, HTML project page |
 
 - `load_toolset(toolsets=[...])` registers one or more sets (`all` for every set) and sends `notifications/tools/list_changed`, so the client re-lists its tools; the server declares `tools.listChanged`. `unload_toolset` removes sets again; `core` stays. `list_toolsets` shows every set, whether it is loaded, and its tool names.
 - A call to a tool whose set is not loaded fails with the set to load.
@@ -395,6 +395,7 @@ Each step's tools are described below and under *Release*. `<fab>` is a `list_fa
 
 - **`export(kind=…)`** — one output via kicad-cli: gerbers, drill, pos, bom, netlist, render, step, svg; per-kind settings in `options` (unknown keys are refused; `help("export")` lists them)
 - **`export_fab_package`** — one-shot: gerbers + drill (PTH/NPTH split) + pos CSV + BOM + 3D render, all under `<project>/fab/`
+- **`export_project_page`** — interactive HTML page of the project under `<project>/page/`: zoomable schematic (all sheets) and a layout viewer with any number of layers, front and back view, net highlight, part and net search, pad and track details; light and dark, phone width, opens from disk or a server (there pdf.js comes from cdnjs). The starter `index.html` is written once and is yours to edit; later runs replace only the data in `viewer/`. `check_only=True` reports which sections are out of date against the schematic and board. The export stops when its part, pad, track or via count differs from the board; the PDF carries no JavaScript, links or metadata, and no file paths are written. `part_fields` names the part fields the page shows, to review before publishing
 - **3D STEP export** — `export(kind="step")` for Fusion 360 / SolidWorks / FreeCAD
 - **3D render** — `export(kind="render")` (PNG, configurable side / quality / rotation)
 - **Parts missing in 3D** — the render, the STEP export and the fab package's render return `without_model`: parts with no 3D model, with a model file that is not found (`${KIPRJMOD}` and project-relative paths resolved), or, for STEP, with a VRML model, which KiCAD's STEP export cannot use; mounting holes, fiducials and test points are left out
@@ -690,7 +691,7 @@ kicad-claude-mcp/
 │   │   ├── sim.py                     # SPICE netlist, run_spice, simulate_subcircuits
 │   │   ├── datasheets.py              # sync_datasheets, extraction task / save / specs
 │   │   ├── sourcing/                  # distributors.py (availability, datasheets, vendor ZIPs, enrichment), bom.py (diff, fab BOM, field write-back)
-│   │   └── fab/                       # exports.py (export, export_fab_package), panelization.py
+│   │   └── fab/                       # exports.py (export, export_fab_package), project_page.py, panelization.py
 │   ├── adapters/                      # logic detached from MCP framing
 │   │   ├── sch_io.py                  # parse + write
 │   │   ├── kicad_prettify.py          # port of KiCAD's Prettify (byte-exact layout)
@@ -741,7 +742,7 @@ kicad-claude-mcp/
 │   ├── indexer/                       # KiCAD library indexing (~10 MB cache)
 │   ├── templates/                     # blank project / sheet / PCB
 │   └── utils/                         # logging, geometry (mm, grid snap), paths
-├── tests/                             # 1096 fast + 80 acceptance + 11 network tests
+├── tests/                             # 1099 fast + 81 acceptance + 11 network tests
 └── docs/open_points.md                # the open-items queue
 ```
 
@@ -770,8 +771,8 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 
 ```bash
 uv run mcp dev server.py                          # MCP Inspector (browser UI)
-uv run pytest -m "not slow and not network" -q    # 1096 fast tests, ~2 min
-uv run pytest -m "slow" -q                        # 80 acceptance tests via kicad-cli (~8 min)
+uv run pytest -m "not slow and not network" -q    # 1099 fast tests, ~2 min
+uv run pytest -m "slow" -q                        # 81 acceptance tests via kicad-cli (~8 min)
 uv run pytest -m "network" -q                     # 11 live distributor / vendor tests
 ```
 

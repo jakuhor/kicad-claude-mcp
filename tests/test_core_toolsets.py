@@ -34,7 +34,9 @@ SET_BUDGET = {  # ~5-10 % above the sizes after the v2.0 merges (2026-11-11)
     "emc_si": 8940,  # +1140: OP-17 B3 analyze_board_thermal (measured 1085, + 5 %)
     "sim": 2800, "datasheets": 3300,
     # sourcing +470: OP-40 search_distributors, OP-42 qty / boards (measured 5977, + 5 %)
-    "sourcing": 6270, "fab": 2600,
+    "sourcing": 6270,
+    # fab +650: OP-75 export_project_page (measured 3100, + 5 %)
+    "fab": 3250,
 }
 
 

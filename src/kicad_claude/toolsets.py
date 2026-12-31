@@ -70,7 +70,7 @@ TOOLSETS: dict[str, Toolset] = {
         Toolset("sourcing", "distributor availability, vendor parts import, BOM "
                 "enrichment and diff, symbol field write-back"),
         Toolset("fab", "manufacturing exports (Gerber, drill, pos, BOM, STEP, "
-                "renders), fab package, panelization"),
+                "renders), fab package, panelization, HTML project page"),
     )
 }
 
