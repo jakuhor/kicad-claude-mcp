@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import re
 import struct
 from pathlib import Path
 
 import pytest
 import sexpdata
 
-from kicad_claude import state
+from kicad_claude import state, toolsets
 from kicad_claude.adapters import kicad_python, parts3d, parts_cost, project_page, sch_io
 from kicad_claude.templates.blank import write_blank_project
 from kicad_claude.tools.fab import project_page as tool
@@ -278,3 +280,41 @@ def test_price_list_columns_and_mixed_currencies(tmp_path):
     assert got["totals"] == {"USD": 0.5, "EUR": 0.5} and "own" not in bom["lines"][0]
     path.write_text(HEAD + LINE.replace("lcsc,C1,100,0.5,USD,11.5,CZK", ",,,,,,"), encoding="utf-8")
     assert parts_cost.build(path, sexpdata.loads(BOARD))[1]["unpriced"] == ["R1, R2"]
+
+
+SKILL = Path(__file__).parents[1] / "skills" / "project-page"
+
+
+def test_skill_names_real_tools_and_page_parts():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    head = text.split("---")[1]
+    assert "name: project-page" in head and "description: " in head
+    named = set(re.findall(r"`(?:help\(\")?([a-z0-9]+(?:_[a-z0-9]+)+)\b", text)) - {"part_fields", "own_models", "out_of_date",
+                                                                                "out_dir", "bom_csv", "load_toolset"}
+    assert "export_project_page" in named and [n for n in named if not toolsets.owner_of(n)] == []
+    index = (Path(project_page.__file__).parents[1] / "data" / "project_page" / "index.html").read_text(encoding="utf-8")
+    for part in ('<p id="about">', "Project sections", '<nav class="toc"', "--fg:", "--accent:", "viewer/page.js"):
+        assert part in index
+
+
+@pytest.mark.slow
+def test_skill_browser_check_passes_the_starter_and_finds_faults(page, tmp_path):
+    spec = importlib.util.spec_from_file_location("check_page", SKILL / "scripts" / "check_page.py")
+    check_page = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check_page)
+    browser = check_page.find_browser()
+    if not (browser and kicad_python.find_kicad_python()):
+        pytest.skip("needs KiCAD and Edge or Chrome")
+    out = Path(page[1](sections=["layout"])["out_dir"])          # needs no library from the internet
+    result = check_page.check(browser, out, tmp_path, "phone", "dark")[1]
+    assert (result["errors"], result["sections"], result["overflow"]) == ([], {"layout": "ok"}, 0)
+    assert Path(result["screenshot"]).read_bytes().startswith(b"\x89PNG")
+
+    index = out / "index.html"
+    index.write_text(index.read_text(encoding="utf-8").replace(
+        '<section id="schematic"', '<section id="model"><h2>Model</h2><div></div></section>'
+        '<section id="wide"><p style="width:900px">x</p></section><script>lost()</script><section id="schematic"'),
+        encoding="utf-8")
+    result = check_page.check(browser, out, tmp_path, "phone", "light")[1]
+    assert "lost is not defined" in result["errors"][0] and result["overflow"] > 0
+    assert result["sections"] == {"model": "empty", "wide": "ok", "layout": "ok"}

@@ -6,7 +6,7 @@
 > review against the parts' datasheets, sourcing, manufacturing outputs,
 > signal-integrity calculations, RF design, and more.
 
-**156 MCP tools in 11 on-demand sets · 1209 tests (1117 fast, 81 acceptance, 11 network) · headless from idea to gerbers**
+**156 MCP tools in 11 on-demand sets · 1211 tests (1118 fast, 82 acceptance, 11 network) · headless from idea to gerbers**
 
 The server edits `.kicad_sch` / `.kicad_pcb` / `.kicad_pro` files directly, in
 KiCAD 10's own formatting — one added wire is a ten-line git diff, not a
@@ -395,7 +395,7 @@ Each step's tools are described below and under *Release*. `<fab>` is a `list_fa
 
 - **`export(kind=…)`** — one output via kicad-cli: gerbers, drill, pos, bom, netlist, render, step, svg; per-kind settings in `options` (unknown keys are refused; `help("export")` lists them)
 - **`export_fab_package`** — one-shot: gerbers + drill (PTH/NPTH split) + pos CSV + BOM + 3D render, all under `<project>/fab/`
-- **`export_project_page`** — interactive HTML page of the project under `<project>/page/`: zoomable schematic (all sheets), a layout viewer with any number of layers, front and back view, net highlight, part and net search, pad and track details, a 3D view with KiCAD's part models and part names, and the parts with cost (from the output of `enrich_bom_with_sourcing`, or `bom_csv`): cheapest offer per line with link and order number, total, cost per board, split by shop and quote date; light and dark, phone width, opens from disk or a server (pdf.js and three.js come from cdnjs and jsdelivr). The starter `index.html` is written once and is yours to edit; later runs replace only the data in `viewer/`. `check_only=True` reports which sections are out of date against the schematic and board. The export stops when its part, pad, track or via count differs from the board; the PDF carries no JavaScript, links or metadata, and no file paths are written. The price list must match the fitted parts (references, MPN, pieces), else nothing is written. Parts without a 3D model get a plain box, or a shape given in `shapes`. `part_fields` names the part fields the page shows and `own_models` the 3D models that are not KiCAD's, to review before publishing
+- **`export_project_page`** — interactive HTML page of the project under `<project>/page/`: zoomable schematic (all sheets), a layout viewer with any number of layers, front and back view, net highlight, part and net search, pad and track details, a 3D view with KiCAD's part models and part names, and the parts with cost (from the output of `enrich_bom_with_sourcing`, or `bom_csv`): cheapest offer per line with link and order number, total, cost per board, split by shop and quote date; light and dark, phone width, opens from disk or a server (pdf.js and three.js come from cdnjs and jsdelivr). The starter `index.html` is written once and is yours to edit; later runs replace only the data in `viewer/`. `check_only=True` reports which sections are out of date against the schematic and board. The export stops when its part, pad, track or via count differs from the board; the PDF carries no JavaScript, links or metadata, and no file paths are written. The price list must match the fitted parts (references, MPN, pieces), else nothing is written. Parts without a 3D model get a plain box, or a shape given in `shapes`. `part_fields` names the part fields the page shows and `own_models` the 3D models that are not KiCAD's, to review before publishing. The plugin's skill **`project-page`** guides the rest: a function model and block diagram per project, compared with the netlist for every state, a browser check (`scripts/check_page.py`: script errors, empty sections, sideways overflow; desktop and phone, light and dark, with screenshots) and publishing
 - **3D STEP export** — `export(kind="step")` for Fusion 360 / SolidWorks / FreeCAD
 - **3D render** — `export(kind="render")` (PNG, configurable side / quality / rotation)
 - **Parts missing in 3D** — the render, the STEP export and the fab package's render return `without_model`: parts with no 3D model, with a model file that is not found (`${KIPRJMOD}` and project-relative paths resolved), or, for STEP, with a VRML model, which KiCAD's STEP export cannot use; mounting holes, fiducials and test points are left out
@@ -742,7 +742,8 @@ kicad-claude-mcp/
 │   ├── indexer/                       # KiCAD library indexing (~10 MB cache)
 │   ├── templates/                     # blank project / sheet / PCB
 │   └── utils/                         # logging, geometry (mm, grid snap), paths
-├── tests/                             # 1117 fast + 81 acceptance + 11 network tests
+├── skills/project-page/               # plugin skill: SKILL.md, scripts/check_page.py (browser check)
+├── tests/                             # 1118 fast + 82 acceptance + 11 network tests
 └── docs/open_points.md                # the open-items queue
 ```
 
@@ -771,7 +772,7 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 
 ```bash
 uv run mcp dev server.py                          # MCP Inspector (browser UI)
-uv run pytest -m "not slow and not network" -q    # 1117 fast tests, ~2 min
+uv run pytest -m "not slow and not network" -q    # 1118 fast tests, ~2 min
 uv run pytest -m "slow" -q                        # 81 acceptance tests via kicad-cli (~8 min)
 uv run pytest -m "network" -q                     # 11 live distributor / vendor tests
 ```
