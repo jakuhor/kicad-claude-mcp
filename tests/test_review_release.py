@@ -112,6 +112,28 @@ def test_analyze_gerbers(tmp_path):
     assert not any(f["rule"] == "GB-SIZE" for f in r["findings"])
 
 
+def test_analyze_gerbers_reads_the_drill_folder_beside_gerbers(tmp_path):
+    d = _fab(tmp_path)
+    (tmp_path / "drill").mkdir()
+    (d / "b-PTH.drl").rename(tmp_path / "drill" / "b-PTH.drl")
+    (tmp_path / "drill" / "b-PTH.drl").write_text(
+        DRILL.replace("METRIC", "; #@! TF.CreationDate,2026-01-01T00:00:00+00:00\nMETRIC"))
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text("(kicad_pcb)")
+    r = gr.analyze(d, None, board)
+    found = {f["rule"]: f for f in r["findings"]}
+    assert r["holes"] == 3 and "GB-NO-DRILL" not in found and "GB-DRILL-OUTSIDE" in found
+    assert "b-PTH.drl" in found["GB-STALE"]["files"]
+
+
+def test_d356_net_names_with_a_slash(tmp_path):
+    """The board and a short name in the file hold `{slash}`, an aliased name holds `/`."""
+    f = tmp_path / "b.d356"
+    f.write_text("P  NNAMEM0000 /VPP/MCLR LONG NAME\n317M0000           U1    -1\n"
+                 "317SDI{SLASH}OUT0  U1    -2\n")
+    assert gr.parse_d356(f) == {gr._d356_name(n) for n in ("/VPP{slash}MCLR LONG NAME", "SDI{slash}OUT0")}
+
+
 def _nl(tmp_path, name, comps, nets):
     body = " ".join(f'(comp (ref "{r}") (value "{v}") (footprint "{fp}") '
                     f'(libsource (lib "Device") (part "X") (description "")) '

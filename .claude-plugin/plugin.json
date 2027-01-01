@@ -59,6 +59,7 @@
       "command": "uv",
       "args": ["run", "--frozen", "--directory", "${CLAUDE_PLUGIN_ROOT}", "python", "server.py"],
       "env": {
+        "UV_NATIVE_TLS": "1",
         "MOUSER_API_KEY": "${user_config.mouser_api_key}",
         "TME_APP_TOKEN": "${user_config.tme_app_token}",
         "TME_APP_SECRET": "${user_config.tme_app_secret}",

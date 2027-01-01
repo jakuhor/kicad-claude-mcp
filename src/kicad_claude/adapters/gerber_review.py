@@ -19,6 +19,8 @@ import json
 import re
 from pathlib import Path
 
+from kicad_claude.utils.kicad_strings import unescape_braces
+
 GERBER_EXT = {".gbr", ".gtl", ".gbl", ".gts", ".gbs", ".gto", ".gbo", ".gtp", ".gbp",
               ".gm1", ".gko", ".gml"} | {f".g{i}" for i in range(1, 31)}
 DRILL_EXT = {".drl", ".xln", ".exc"}
@@ -90,6 +92,7 @@ def parse_drill(path: Path) -> dict:
     text = path.read_text(encoding="utf-8", errors="replace")
     unit = 25.4 if re.search(r"^INCH", text, re.M) else 1.0
     func = re.search(r"TF\.FileFunction,([^\s]+)", text)
+    created = re.search(r"TF\.CreationDate,([^\s]+)", text)
     tools: dict[str, dict] = {}
     pending = None
     for line in text.splitlines():
@@ -118,6 +121,7 @@ def parse_drill(path: Path) -> dict:
             ys.append(float(c.group(2)) * unit)
             slots += bool(c.group(3))
     return {"file": path.name, "function": func.group(1) if func else "",
+            "created": created.group(1) if created else "",
             "tools": tools, "holes": sum(t["hits"] for t in tools.values()), "slots": slots,
             "min_drill_mm": min((t["diameter_mm"] for t in tools.values() if t["hits"]), default=None),
             "extent_mm": ([round(min(xs), 3), round(min(ys), 3), round(max(xs), 3), round(max(ys), 3)]
@@ -125,8 +129,9 @@ def parse_drill(path: Path) -> dict:
 
 
 def _d356_name(name: str) -> str:
-    """A net name as KiCAD writes it to a D-356 file: upper case, no spaces or non-ASCII."""
-    return re.sub(r"[^!-~]", "?", name).upper()
+    """A net name as KiCAD writes it to a D-356 file: upper case, no spaces or non-ASCII.
+    The file has `/` in an aliased name but `{SLASH}` in a short one."""
+    return re.sub(r"[^!-~]", "?", unescape_braces(name.lower())).upper()
 
 
 def parse_d356(path: Path) -> set[str]:
@@ -165,7 +170,10 @@ def analyze(folder: Path, preset_rules: dict | None = None, board_file: Path | N
     findings: list[dict] = []
     gerbers = [parse_gerber(p) for p in files if p.suffix.lower() in GERBER_EXT
                and "drl_map" not in p.name]
-    drills = [parse_drill(p) for p in files if p.suffix.lower() in DRILL_EXT]
+    drill_files = [p for p in files if p.suffix.lower() in DRILL_EXT]
+    if not drill_files and folder.name == "gerbers":        # export_fab_package: fab/gerbers + fab/drill
+        drill_files = sorted(p for p in folder.parent.glob("drill/*") if p.suffix.lower() in DRILL_EXT)
+    drills = [parse_drill(p) for p in drill_files]
     job_path = next((p for p in files if p.suffix.lower() == ".gbrjob"), None)
     job = json.loads(job_path.read_text(encoding="utf-8")) if job_path else None
 
@@ -240,7 +248,7 @@ def analyze(folder: Path, preset_rules: dict | None = None, board_file: Path | N
         import datetime as _dt
         mt = _dt.datetime.fromtimestamp(Path(board_file).stat().st_mtime, _dt.timezone.utc)
         stale = []
-        for g in gerbers:
+        for g in [*gerbers, *drills]:
             if g["created"]:
                 try:
                     c = _dt.datetime.fromisoformat(g["created"])
@@ -249,7 +257,7 @@ def analyze(folder: Path, preset_rules: dict | None = None, board_file: Path | N
                 if c < mt - _dt.timedelta(seconds=60):
                     stale.append(g["file"])
         if stale:
-            findings.append(_f("warning", "GB-STALE", f"{len(stale)} Gerber(s) are older than "
+            findings.append(_f("warning", "GB-STALE", f"{len(stale)} Gerber / drill file(s) are older than "
                                f"{Path(board_file).name} (saved {mt.isoformat(timespec='seconds')}): "
                                "re-export before ordering.", files=stale))
         d356 = sorted([*folder.glob("*.d356"), *(folder.parent.glob("*.d356") if folder.name == "gerbers" else ())])

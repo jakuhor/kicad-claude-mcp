@@ -173,12 +173,13 @@ def register(mcp) -> None:
         fabrication layers), copper layer count vs the job (GB-LAYERS), outline
         extent vs the job's board size (GB-SIZE), no outline / drill
         (GB-NO-OUTLINE, GB-NO-DRILL), drills outside the outline
-        (GB-DRILL-OUTSIDE), Gerbers older than the `.kicad_pcb`
+        (GB-DRILL-OUTSIDE), Gerbers or drill files older than the `.kicad_pcb`
         (GB-STALE), and with `preset` (see `list_fab_presets`) the narrowest
         conductor draw and smallest drill vs the fab minimum (GB-MIN-TRACE,
         GB-MIN-DRILL). An IPC-D-356 netlist (`*.d356`) in the folder, or beside
         `gerbers/`, must have the nets of the board (GB-NETLIST). Per file: function, polarity, apertures, draws,
         flashes, regions, extent; per drill file: tool table with hits.
+        Drill files are read from the folder, else from `drill/` beside `gerbers/`.
         """
         folder = _fab_dir(fab_dir)
         if not folder.is_dir():

@@ -310,7 +310,8 @@ def test_d356_and_ipc2581(tiny_board):
     from kicad_claude.adapters import gerber_review
 
     pcb, call = Path(tiny_board["files"]["pcb"]), tiny_board["call"]
-    nets = iter(["/a very long/net name Übersicht", "GND", "gnd", "+3V3"])      # aliases, spaces, a case twin
+    # aliases, spaces, a case twin; a short name keeps its escaped slash in the file
+    nets = iter(["/a very long{slash}net name Übersicht", "A{slash}B", "a{slash}b", "+3V3"])
     text = re.sub(r'\(pad "[12]" smd \w+', lambda m: f'{m[0]} (net "{next(nets)}")', pcb.read_text(encoding="utf-8"))
     pcb.write_text(text, encoding="utf-8")
 
@@ -319,6 +320,7 @@ def test_d356_and_ipc2581(tiny_board):
     assert d356.name == "tb.d356" and gerber_review.check_d356(d356, pcb)[1] == []
     gerbers = Path(res["output_dir"]) / "gerbers"
     found = gerber_review.analyze(gerbers, None, pcb)
+    assert "GB-NO-DRILL" not in {f["rule"] for f in found["findings"]} and found["drills"]
     assert found["d356"]["nets"] == 3 and not [f for f in found["findings"] if f["rule"] == "GB-NETLIST"]
     pcb.write_text(text.replace('"+3V3"', '"+5V"'), encoding="utf-8")
     bad = [f for f in gerber_review.analyze(gerbers, None, pcb)["findings"] if f["rule"] == "GB-NETLIST"]
