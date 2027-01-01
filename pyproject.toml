@@ -44,6 +44,6 @@ extend-exclude = ["source_repo"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "slow: tests that invoke kicad-cli or Freerouting (deselect with -m \"not slow\")",
+    "slow: tests that invoke kicad-cli or the autorouter (deselect with -m \"not slow\")",
     "network: tests that hit external APIs (DigiKey, Mouser, SnapEDA)",
 ]

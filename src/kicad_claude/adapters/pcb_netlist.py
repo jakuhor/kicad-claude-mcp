@@ -305,49 +305,6 @@ def _filled_zones(tree: list) -> tuple[list[dict], bool, int]:
     return zones, unfilled == 0, unfilled
 
 
-def is_pour(node: list, tree: list | None = None) -> bool:
-    """A copper pour: a `(zone ...)` on a net that is not a keepout / rule area."""
-    if not is_call(node, "zone") or find_child(node, "keepout") is not None:
-        return False
-    return bool(_net_of(node, tree)[1])
-
-
-def pour_outlines(tree: list) -> list[dict]:
-    """Outline polygon, net and copper layers of every pour (not the fill)."""
-    board_layers = copper_layers(tree)
-    out = []
-    for node in tree[1:]:
-        if not is_pour(node, tree):
-            continue
-        spec = [str(x) for n in (find_child(node, "layer"), find_child(node, "layers"))
-                if n for x in n[1:] if isinstance(x, str)]
-        layers = _expand_layers(spec, board_layers)
-        for poly in find_children(node, "polygon"):
-            pts = find_child(poly, "pts")
-            xy = find_children(pts, "xy") if pts else []
-            if len(xy) >= 3:
-                out.append({"net_name": _net_of(node, tree)[1], "layers": layers,
-                            "points": [_pt(q[1], q[2]) for q in xy]})
-    return out
-
-
-def pads_outside_pours(tree: list) -> dict[str, list[str]]:
-    """{pour net: ["REF.PAD", ...]} for pads of a pour's net that lie outside
-    every outline of that net. A Specctra export turns a pour into a plane:
-    Freerouting reaches the plane from a pad above it (through a via on
-    another layer) but routes nothing to a pad beyond it."""
-    pours = pour_outlines(tree)
-    nets = {z["net_name"] for z in pours}
-    out: dict[str, set[str]] = {}
-    for pad in list_pads(tree):
-        if pad["net_name"] not in nets:
-            continue
-        if not any(z["net_name"] == pad["net_name"] and _zone_touches_pad(pad, z["points"])
-                   for z in pours):
-            out.setdefault(pad["net_name"], set()).add(f"{pad['ref']}.{pad['pad']}")
-    return {k: sorted(v) for k, v in sorted(out.items())}
-
-
 def _point_segment_distance(p: Point, a: Point, b: Point) -> float:
     """Shortest distance from `p` to the segment a-b."""
     (px, py), (ax, ay), (bx, by) = p, a, b

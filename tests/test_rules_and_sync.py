@@ -319,9 +319,11 @@ def test_acceptance_full_flow_routes_real_track(tmp_path: Path):
     cached = kicad_libs.load_cache()
     if cached is None:
         pytest.skip("library index not built")
-    from kicad_claude.adapters import freerouting
-    if freerouting.find_freerouting_jar() is None:
-        pytest.skip("freerouting.jar not available")
+    from kicad_claude.adapters import krt
+    try:
+        krt.find_krt()
+    except krt.KrtError as exc:
+        pytest.skip(str(exc))
 
     state.clear_active()
     lib_tools._index = cached
@@ -373,18 +375,15 @@ def test_acceptance_full_flow_routes_real_track(tmp_path: Path):
     assert upd["matched_footprints"] == 2
     assert upd["pad_assignments_made"] == 4
 
-    state.clear_active()
-    pytest.skip("autorouter left out of the test suite for now")
-
-    ar = call("autoroute_pcb", passes=20, timeout_seconds=60)
-    assert ar["freerouting_returncode"] == 0
+    ar = call("autoroute_pcb", timeout_seconds=170)
+    assert ar["after_import"]["drc_unconnected"] == 0, ar["after_import"]
 
     import sexpdata
     from kicad_claude.adapters.sch_io import find_children
     pcb_tree = sexpdata.loads(files["pcb"].read_text())
     segments = find_children(pcb_tree, "segment")
     # Expect at least one routed segment (R1.pad2 ↔ R2.pad1 mid-node)
-    assert len(segments) >= 1, "Freerouting did not produce any track segments"
+    assert len(segments) >= 1, "the autorouter did not produce any track segments"
 
     state.clear_active()
 

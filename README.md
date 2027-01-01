@@ -1,12 +1,12 @@
 # kicad-claude-mcp
 
 > Design KiCAD PCBs from natural language. An MCP server that gives Claude
-> Code (or any MCP client) **159 tools**, loaded in groups on demand, to drive a complete PCB workflow —
+> Code (or any MCP client) **157 tools**, loaded in groups on demand, to drive a complete PCB workflow —
 > schematic capture, library management, PCB layout, autorouting, design
 > review against the parts' datasheets, sourcing, manufacturing outputs,
 > signal-integrity calculations, RF design, and more.
 
-**159 MCP tools in 11 on-demand sets · 1301 tests (1197 fast, 92 acceptance, 12 network) · headless from idea to gerbers**
+**157 MCP tools in 11 on-demand sets · 1290 tests (1188 fast, 90 acceptance, 12 network) · headless from idea to gerbers**
 
 The server edits `.kicad_sch` / `.kicad_pcb` / `.kicad_pro` files directly, in
 KiCAD 10's own formatting — one added wire is a ten-line git diff, not a
@@ -24,7 +24,7 @@ to review the result.
 > Run ERC, fix any issues you find.
 > 
 > Place the components on a 50×30 mm 4-layer board with USB on the left edge,
-> add a GND plane on B.Cu, route everything with Freerouting, and add length
+> add a GND plane on B.Cu, route everything, and add length
 > tuning to the USB diff pair so D+ and D- match within 0.5 mm.
 > 
 > Apply the JLCPCB design rules, run DRC, and export the fab package
@@ -42,7 +42,7 @@ files. You verify the result by opening KiCAD.
 
 - Python 3.10+ and [`uv`](https://docs.astral.sh/uv/)
 - KiCAD 10.x (with `kicad-cli` installed) — files are written in the formats KiCAD 10.0.8 writes; KiCAD 10 or newer is supported
-- *Optional*, for autorouting: Java 25+ (Freerouting 2.5.0), or KiCadRoutingTools 0.26.0 (below; no Java)
+- *Optional*, for autorouting: KiCadRoutingTools 0.26.0 (below)
 - *Optional*: `ngspice` or LTspice (for SPICE simulation); DigiKey / Mouser / Farnell / TME API keys (live sourcing and datasheet lookup — the JLCPCB source needs no key)
 
 ### Install
@@ -54,20 +54,12 @@ uv sync
 cp .env.example .env       # fill API keys when ready (optional, sourcing only)
 ```
 
-Download Freerouting 2.5.0 to `third_party/freerouting.jar` (only needed for `autoroute_pcb` with its default engine):
-
-```bash
-mkdir -p third_party
-curl -L https://github.com/freerouting/freerouting/releases/download/v2.5.0/freerouting-2.5.0.jar \
-  -o third_party/freerouting.jar
-```
-
-For `autoroute_pcb(engine="krt")`, install KiCadRoutingTools 0.26.0 with its own
-environment (about 320 MB). The last command downloads the release's prebuilt
+For `autoroute_pcb`, install KiCadRoutingTools 0.26.0 with its own environment
+(about 320 MB). The last command downloads the release's prebuilt
 native module; `--from-source` builds it with Rust instead:
 
 ```bash
-cd third_party
+mkdir -p third_party && cd third_party
 git clone --depth 1 --branch v0.26.0 https://github.com/drandyhaas/KiCadRoutingTools.git
 cd KiCadRoutingTools
 uv venv .venv
@@ -217,12 +209,12 @@ all sets together about 20k, against 36.6k before the rework).
 - Sheet-level tools take an optional `sheet` ("root", a `.kicad_sch` file or a root sheet name) and board-level tools an optional `board` ("main" or a `.kicad_pcb` file); without it they use the active sheet / board, and the active one never changes because of the argument.
 - The active project, sheet and board survive a server restart (an `/mcp` reconnect): `set_project`, `create_project`, `set_active_sheet` and `set_active_board` record them per working directory in the user cache (`session.json`), and the server restores them at startup when the files still exist. A restored project can be read at once, but the first write to a KiCad file is refused, naming the project, until `set_project` confirms it. `KICAD_MCP_PROJECT` (a project folder or file) opens that project instead of the last one; a wrong path leaves no project active.
 - Coordinates: a point is `x_mm, y_mm`; anything with two ends (wire, bus, track, box) is `x1_mm, y1_mm, x2_mm, y2_mm`.
-- Plain (`def`) tools run in a worker thread, one at a time, so a minutes-long kicad-cli or pcbnew run no longer freezes ping, tool listing or cancellation. Every child process (kicad-cli, KiCAD's Python, ngspice, Freerouting, KiCadRoutingTools, git) gets its own empty stdin: under stdio the server's stdin is the MCP pipe, and pcbnew inheriting it sat until its timeout (a 55-part `update_pcb_from_schematic` took 260 s instead of 3 s). A test fails on a new `subprocess` call without `stdin=`.
+- Plain (`def`) tools run in a worker thread, one at a time, so a minutes-long kicad-cli or pcbnew run no longer freezes ping, tool listing or cancellation. Every child process (kicad-cli, KiCAD's Python, ngspice, KiCadRoutingTools, git) gets its own empty stdin: under stdio the server's stdin is the MCP pipe, and pcbnew inheriting it sat until its timeout (a 55-part `update_pcb_from_schematic` took 260 s instead of 3 s). A test fails on a new `subprocess` call without `stdin=`.
 
 ### Safe file writes
 
 - **Round-trip formatting**: a write touches only the nodes it changed. The layout comes from a port of KiCAD's own `Prettify`; all 91 KiCAD 10 demo schematics round-trip byte-identically, so a git diff shows only the edit.
-- **Every write to a KiCAD file goes through one guard** (`adapters/safe_write.py`): schematics, boards, libraries and lib tables (`save_tree`), `.kicad_pro` and `.kicad_dru` (`save_text`), and the board rewrites pcbnew and the autorouters do (`guard_external`). It refuses while KiCAD holds the project's `.lck`, backs up to `<file dir>/.backups/<timestamp>_<file>` (newest 10 kept), writes a sibling temp file and swaps it in (as KiCAD does, so a crash never leaves half a file; a swap Windows refuses while an indexer or antivirus holds the new file is retried, then done as a plain copy — datasheet downloads use the same write), re-parses the result and restores the backup if it does not parse. A test fails when new code writes around the guard. An edit that spans several files (annotation, `rename_label`, `refresh_lib_symbols`, `update_symbol_fields`, a new sub-sheet) is all-or-nothing: every lock is checked first, and if one file fails the others get their backups back. Control characters are escaped on write.
+- **Every write to a KiCAD file goes through one guard** (`adapters/safe_write.py`): schematics, boards, libraries and lib tables (`save_tree`), `.kicad_pro` and `.kicad_dru` (`save_text`), and the board rewrites pcbnew and the autorouter do (`guard_external`). It refuses while KiCAD holds the project's `.lck`, backs up to `<file dir>/.backups/<timestamp>_<file>` (newest 10 kept), writes a sibling temp file and swaps it in (as KiCAD does, so a crash never leaves half a file; a swap Windows refuses while an indexer or antivirus holds the new file is retried, then done as a plain copy — datasheet downloads use the same write), re-parses the result and restores the backup if it does not parse. A test fails when new code writes around the guard. An edit that spans several files (annotation, `rename_label`, `refresh_lib_symbols`, `update_symbol_fields`, a new sub-sheet) is all-or-nothing: every lock is checked first, and if one file fails the others get their backups back. Control characters are escaped on write.
 - **UTF-8 only**: files are read and written as UTF-8 and kicad-cli / git / ngspice output is decoded as UTF-8, whatever the Windows code page. A KiCAD file with bytes that are not UTF-8 is refused rather than read lossily, so a write cannot corrupt them.
 - **Custom DRC rules are edited in place**: adding, replacing or removing a rule changes only that rule's text; comments (`#`), other rules and clauses the server does not model stay byte for byte. A `.kicad_dru` that does not parse is reported, never overwritten.
 - **Stale locks**: the refusal says who holds the lock (KiCAD's lock file has only user and host) and whether a KiCAD process is running; `clear_stale_lock` removes it only on explicit request.
@@ -304,8 +296,7 @@ all sets together about 20k, against 36.6k before the rework).
 
 ### Autorouting
 
-- **Freerouting integration** — `autoroute_pcb` runs the full pipeline (DSN export → routing → SES import) with timeout; returns the passes run, the final score, unrouted connections and violations from Freerouting's log, and `after_import`: zones refilled, KiCAD DRC's unconnected count and the per-net ratsnest that is really left (Freerouting does not see pours split by its tracks, nor route a pad to an unreachable pour of its net). KiCAD's DSN export turns every pour into a plane, so `pour_guard` lists, before routing, the pads of each pour net that lie outside all its outlines (a pad above a pour on another layer is fine: Freerouting drops a via); `route_pour_nets=True` exports the DSN from a copy without the pours, so those nets are routed with tracks, and the pours stay on the board, refilled after the import; `errors_by_type` names the DRC errors (count and three examples per type); `narrow_tracks` counts tracks Freerouting necked below the board's minimum width, and `widen_to_min=True` widens the unlocked ones and runs DRC again, with the error count before and after; `export_dsn` / `import_ses` run the two halves by hand (route the DSN in Freerouting's GUI, then apply the session)
-- **KiCadRoutingTools** — `autoroute_pcb(engine="krt")` routes the board file directly, without DSN/SES or Java. It always runs with the project's own net classes and minimums and keeps every part in place. The server routes a copy and writes the result only when nothing but unlocked tracks and added zones differs; a board edited meanwhile is left alone. `changes` lists the added zones and the number of tracks and vias added and removed. Limits: it stops before routing (after about 2 s) when it would redraw an existing plane, which it does unless every plane covers at least half of the board; on a partly routed board it may reroute unlocked tracks, so lock the ones to keep. On three test boards (73 to 148 open links) it left nothing open, at about 2 to 5 times Freerouting's run time
+- **KiCadRoutingTools integration** — `autoroute_pcb` routes the board with the project's own net classes and minimums and keeps every part and every existing zone as drawn. The server routes a copy and writes the result only when nothing but unlocked tracks, added zones and zone priorities (raised to keep a zone above an added one) differs; a board edited meanwhile is left alone. `changes` lists the added zones, the changed priorities and the number of tracks and vias added and removed. `after_import` is the number to trust: zones refilled, KiCAD DRC's unconnected count, the ratsnest that is left per net, and `errors_by_type` with the DRC errors (count and three examples per type). On a partly routed board it may reroute unlocked tracks, so lock the ones to keep. On three test boards (73 to 148 open links) it left nothing open, in 2.5 to 3.5 minutes
 - **Diff pair coupling** — auto-detected by net naming (`_P/_N`, `+/-`, `DP/DM`); routed coupled when net class has `diff_pair_width`/`gap` set
 
 ### Validation
@@ -617,7 +608,7 @@ assign_net_class     net_pattern="/USB_D*"  class_name="USB"
 update_pcb_from_schematic                                 # footprints + nets
 move_footprint       reference="J1" x_mm=2 y_mm=12.5 rotation=90
 add_ground_plane     layer="In1.Cu"  net="GND"
-autoroute_pcb        passes=20
+autoroute_pcb
 list_unrouted        summary=True
 run_drc              refill_zones=True  schematic_parity=True
 ```
@@ -676,7 +667,7 @@ update_pcb_from_schematic                                  # footprints + nets
 move_footprint    reference="R1" x_mm=20 y_mm=15
 move_footprint    reference="R2" x_mm=20 y_mm=18
 add_ground_plane  layer="B.Cu"  net="GND"
-autoroute_pcb     passes=20
+autoroute_pcb
 
 # 3. Validate + export
 run_erc                                                    # 0 errors
@@ -703,7 +694,7 @@ kicad-claude-mcp/
 │   │   ├── common.py                  # active-project helpers shared by several sets
 │   │   ├── core/                      # project.py (create/set/state/list_components/locks), validation.py (run_erc, run_drc)
 │   │   ├── sch/                       # schematic.py (symbols, wires, labels, buses, sheets, fields, nets), sync.py (annotate, update_pcb_from_schematic)
-│   │   ├── pcb/                       # layout.py (board edit/query, removal, diff pairs, multi-board), routing.py (Freerouting), rf.py
+│   │   ├── pcb/                       # layout.py (board edit/query, removal, diff pairs, multi-board), routing.py (autorouter), rf.py
 │   │   ├── rules.py                   # design rules, net classes, fab presets, DRU
 │   │   ├── library/                   # index.py (index_libraries, search_*), create.py (create_symbol, create_footprint)
 │   │   ├── review/                    # design.py (power tree, connectivity, circuits, ratings), release.py (gerbers, diff, what_if, lifecycle, assembly, panel fit, gate)
@@ -724,7 +715,6 @@ kicad-claude-mcp/
 │   │   ├── pcb_netlist.py             # copper connectivity (ratsnest)
 │   │   ├── kicad_cli.py               # subprocess wrapper for kicad-cli
 │   │   ├── kicad_python.py            # bridge to KiCAD's bundled Python (pcbnew)
-│   │   ├── freerouting.py             # JAR runner with timeout + log parser
 │   │   ├── krt.py                     # KiCadRoutingTools runner, check of what it changed
 │   │   ├── power_review.py            # regulators, rails, Vout, datasheet limit checks
 │   │   ├── connectivity_review.py     # power pins, pull-ups, I2C, pinout, abs max, caps
@@ -768,7 +758,7 @@ kicad-claude-mcp/
 │   ├── templates/                     # blank project / sheet / PCB
 │   └── utils/                         # logging, geometry (mm, grid snap), paths
 ├── skills/project-page/               # plugin skill: SKILL.md, scripts/check_page.py (browser check)
-├── tests/                             # 1197 fast + 92 acceptance + 12 network tests
+├── tests/                             # 1188 fast + 90 acceptance + 12 network tests
 └── docs/open_points.md                # the open-items queue
 ```
 
@@ -783,7 +773,6 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 - **Coordinates are KiCAD-native everywhere** — millimetres, Y down, origin at the page's top-left, the numbers the KiCAD GUI shows (`utils/geometry.py`). Schematic placements snap to the 1.27 mm grid.
 - **`kicad-cli` is found automatically**, from `KICAD_CLI`, then `PATH`, then the standard install paths (`%ProgramFiles%\KiCad\<version>\bin` newest first on Windows, the app bundle on macOS, `/usr/bin` on Linux). `run_erc` / `run_drc` report which binary they used in `cli_path`.
 - **Backups** go to `<project>/.backups/<timestamp>_<file>`; the newest 10 per file are kept. Add `.backups/` to `.gitignore`.
-- **Freerouting 2.5.0 needs Java 25+.** It is the tested version; the pass count goes in `--router.autorouter.max_passes` (2.5 deprecates `-mp`) and the stats are read from its log format.
 - **Closed-form analyses are estimators.** Impedance / current / crosstalk / thermal / return-path tools give ballpark numbers good for early design. Production hardware needs Ansys / Sonnet / Saturn PCB / Icepak for sign-off.
 - **Design review is only as good as its inputs.** Datasheet checks run only for parts with an extracted spec record; a net's voltage is known only from regulator outputs, series links, the DC operating-point model (resistor networks, clamps, zeners, switch scenarios) and the `rail_voltages` you pass. The model is static, and these limits are accepted (each is stated in the tool output):
   - no gate-charge, inrush or soft-start transients;
@@ -797,8 +786,8 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 
 ```bash
 uv run mcp dev server.py                          # MCP Inspector (browser UI)
-uv run pytest -m "not slow and not network" -q    # 1197 fast tests, ~2 min
-uv run pytest -m "slow" -q                        # 92 acceptance tests via kicad-cli (~8 min); the 3 that run Freerouting are skipped for now
+uv run pytest -m "not slow and not network" -q    # 1188 fast tests, ~2 min
+uv run pytest -m "slow" -q                        # 90 acceptance tests via kicad-cli (~8 min)
 uv run pytest -m "network" -q                     # 12 live distributor / vendor tests
 ```
 
@@ -814,8 +803,8 @@ the Search one works here).
 Built on top of:
 
 - [`sexpdata`](https://pypi.org/project/sexpdata/) for parsing KiCAD's S-expression format
-- [`Freerouting`](https://github.com/freerouting/freerouting) and [`KiCadRoutingTools`](https://github.com/drandyhaas/KiCadRoutingTools) (MIT) for autorouting
-- KiCAD's bundled `pcbnew` Python API for Specctra DSN/SES interchange and netlist application
+- [`KiCadRoutingTools`](https://github.com/drandyhaas/KiCadRoutingTools) (MIT) for autorouting
+- KiCAD's bundled `pcbnew` Python API for netlist application
 - `kicad-cli` for ERC, DRC, and manufacturing exports
 - DigiKey V4 API, Mouser V2 API, element14 / Farnell, TME and JLCPCB for live sourcing data
 - [`pypdf`](https://pypi.org/project/pypdf/) for datasheet text

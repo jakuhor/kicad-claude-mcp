@@ -1,10 +1,11 @@
-"""KiCadRoutingTools (KRT) runner: routes a `.kicad_pcb` directly, no DSN/SES.
+"""KiCadRoutingTools (KRT) runner: routes a `.kicad_pcb` directly.
 
 KRT (MIT, https://github.com/drandyhaas/KiCadRoutingTools) needs numpy, scipy,
 shapely and a native module, so it runs in its own virtual environment as a
 child process, on a copy of the board in a temporary folder. Always with
 `--board-rules` (its own defaults ignore the project's net classes) and
-`--keep-placement` (else it may move parts).
+`--keep-placement` (else it may move parts), and with every existing plane kept
+as drawn (else it redraws them all when one covers less than half of the board).
 
 Location: KRT_DIR, else `<repo>/third_party/KiCadRoutingTools`, with the
 environment in its `.venv`.
@@ -22,13 +23,18 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from kicad_claude.adapters import pcb_netlist, sch_io
+from kicad_claude.adapters import sch_io
 from kicad_claude.adapters.spice_backends import run_tree
 
 logger = logging.getLogger("kicad-claude.adapters.krt")
 
 VERSION = "0.26.0"          # releases come almost daily; this one is tested
 COPPER = ("segment", "via", "arc")
+
+# autoroute.py has no option for the planes, only this constant: the share of the
+# board a plane must cover to be kept.
+_LAUNCH = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import autoroute; "
+           "autoroute.PLANE_POUR_SHARE = 0; sys.exit(autoroute.main())")
 
 
 class KrtError(RuntimeError):
@@ -44,20 +50,20 @@ def find_krt() -> tuple[Path, Path]:
     python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not (root / "py_router" / "autoroute.py").is_file() or not python.is_file():
         raise KrtError(f"KiCadRoutingTools {VERSION} with its .venv not found in {root}. "
-                       "Install it as README 'Install' says, or use engine='freerouting'.")
+                       "Install it as README 'Install' says.")
     found = (root / "VERSION").read_text(encoding="utf-8").strip()
     if found != VERSION:
         raise KrtError(f"{root} is KiCadRoutingTools {found}; this server is tested with {VERSION}")
     return root, python
 
 
-def _run(board: Path, out: Path, timeout: float, *extra: str) -> tuple[dict[str, dict], str]:
+def _run(board: Path, out: Path, timeout: float) -> tuple[dict[str, dict], str]:
     """Run autoroute.py; its `AUTOROUTE_<NAME>: {json}` lines (the last of each
     name) and the log's tail."""
     root, python = find_krt()
     log = out.with_suffix(".log")
-    cmd = [str(python), "-X", "utf8", str(root / "py_router" / "autoroute.py"), str(board),
-           str(out), "--board-rules", "--keep-placement", *extra]
+    cmd = [str(python), "-X", "utf8", "-c", _LAUNCH, str(root / "py_router"), str(board),
+           str(out), "--board-rules", "--keep-placement"]
     logger.info("running KiCadRoutingTools: %s", " ".join(cmd))
     try:
         code = run_tree(cmd, board.parent, timeout, log=log)
@@ -79,11 +85,12 @@ def _run(board: Path, out: Path, timeout: float, *extra: str) -> tuple[dict[str,
     return found, text[-1000:]
 
 
-def _items(tree: list) -> Counter:
-    """Every top-level item as (head, text); a zone without its fill."""
+def _items(tree: list, *skip: str) -> Counter:
+    """Every top-level item as (head, text); a zone without its fill. `skip`:
+    further child nodes to leave out."""
     return Counter(
         (sch_io.head_of(n), sch_io.dumps_flat(
-            [c for c in n if not sch_io.is_call(c, "filled_polygon")]))
+            [c for c in n if sch_io.head_of(c) not in ("filled_polygon", *skip)]))
         for n in tree[1:] if isinstance(n, list))
 
 
@@ -104,16 +111,18 @@ def _is_locked(text: str) -> bool:
 
 def compare(before: list, after: list) -> dict:
     """What the router did to the board. Raises when it changed anything but
-    unlocked tracks and added zones."""
-    a, b = _items(before), _items(after)
+    unlocked tracks, added zones and the priority of a zone (raised to keep it
+    above an added one)."""
+    a, b = _items(before, "priority"), _items(after, "priority")
     gone, new = a - b, b - a
     bad = Counter({k: n for k, n in gone.items() if k[0] not in COPPER or _is_locked(k[1])})
     bad += Counter({k: n for k, n in new.items() if k[0] not in (*COPPER, "zone")})
     if bad:
         raise KrtError("KiCadRoutingTools changed more than tracks: "
-                       f"{', '.join(_named(bad))}. The board is unchanged; "
-                       "use engine='freerouting'.")
+                       f"{', '.join(_named(bad))}. The board is unchanged.")
     return {"zones_added": _named(Counter({k: n for k, n in new.items() if k[0] == "zone"})),
+            "zone_priority_changed": _named(Counter({
+                k: n for k, n in (_items(before) - _items(after)).items() if k[0] == "zone"})),
             "tracks_and_vias_added": sum(n for k, n in new.items() if k[0] in COPPER),
             "tracks_and_vias_removed": sum(gone.values())}
 
@@ -121,8 +130,7 @@ def compare(before: list, after: list) -> dict:
 def route(pcb_path: Path, *, timeout_seconds: float = 900.0) -> dict:
     """Route a copy of the board: {"tree", "stats", "changes", "stdout_tail"}.
 
-    The caller writes the tree. A board whose plane KRT would redraw is
-    refused after its dry run (seconds), before any routing.
+    The caller writes the tree.
     """
     pcb_path = Path(pcb_path)
     pro = pcb_path.with_suffix(".kicad_pro")
@@ -135,20 +143,6 @@ def route(pcb_path: Path, *, timeout_seconds: float = 900.0) -> dict:
         for src in (pcb_path, pro, pcb_path.with_suffix(".kicad_dru")):
             if src.is_file():
                 shutil.copy2(src, board.with_suffix(src.suffix))
-
-        plan = _run(board, out, timeout_seconds, "--dry-run")[0].get("analysis")
-        if plan is None:
-            raise KrtError("KiCadRoutingTools printed no plan; nothing was routed")
-        kept = {tuple(p) for p in plan.get("kept_pours") or []}
-        poured = {(z["net_name"], layer) for z in pcb_netlist.pour_outlines(before)
-                  for layer in z["layers"]}
-        redrawn = [f"{net} on {layer}" for net, layer in plan.get("planes") or []
-                   if (net, layer) in poured and (net, layer) not in kept]
-        if redrawn:
-            raise KrtError(
-                f"KiCadRoutingTools would replace existing zones: {', '.join(redrawn)}. It keeps "
-                "planes only when each of them covers at least half of the board. Nothing was "
-                "routed; extend the zone, or use engine='freerouting'.")
 
         found, tail = _run(board, out, timeout_seconds)
         if not out.is_file():

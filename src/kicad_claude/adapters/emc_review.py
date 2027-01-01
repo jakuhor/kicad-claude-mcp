@@ -242,20 +242,26 @@ def _stackup(tree: list, layers: list[str]) -> list[dict]:
     for node in find_children(st, "layer"):
         name = str(node[1])
         typ = find_child(node, "type")
-        th = find_child(node, "thickness")
-        er = find_child(node, "epsilon_r")
+        # one value per sheet: a dielectric can be made of several (addsublayer)
         seq.append({"name": name, "type": str(typ[1]) if typ else "",
-                    "thickness": float(th[1]) if th and len(th) > 1 else None,
-                    "epsilon_r": float(er[1]) if er and len(er) > 1 else None})
+                    **{key: [float(v[1]) for v in find_children(node, key) if len(v) > 1]
+                       for key in ("thickness", "epsilon_r")}})
     out = []
     for a, b in zip(layers, layers[1:]):
         names = [s["name"] for s in seq]
         if a in names and b in names:
-            between = seq[names.index(a) + 1: names.index(b)]
-            th = sum(s["thickness"] or 0 for s in between if s["type"] in ("core", "prepreg"))
-            ers = [s["epsilon_r"] for s in between if s["epsilon_r"]]
+            between = [s for s in seq[names.index(a) + 1: names.index(b)]
+                       if s["type"] in ("core", "prepreg")]
+            sheets = [t for s in between for t in s["thickness"]]
+            ers = [e for s in between for e in s["epsilon_r"] if e]
+            th = sum(sheets)
+            if th and all(len(s["thickness"]) == len(s["epsilon_r"]) for s in between) \
+                    and len(ers) == len(sheets):        # sheets in series, as in calc_impedance
+                er = th / sum(t / e for t, e in zip(sheets, ers))
+            else:
+                er = sum(ers) / len(ers) if ers else None
             out.append({"between": [a, b], "thickness_mm": round(th, 4) if th else None,
-                        "epsilon_r": sum(ers) / len(ers) if ers else None})
+                        "epsilon_r": er})
         else:
             out.append({"between": [a, b], "thickness_mm": None, "epsilon_r": None})
     return out

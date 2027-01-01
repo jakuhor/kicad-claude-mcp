@@ -372,8 +372,7 @@ RAW_WRITERS_ALLOWED = {
     "indexer/kicad_libs.py",          # library index cache
     "state.py",                       # session memory (active project) in the cache
     "templates/blank.py",             # new project / sheet files, refuses to overwrite
-    "tools/pcb/routing.py",           # pour-less board copy in a temp folder (DSN export);
-                                      # widen_to_min, inside safe_write.guard_external
+    "tools/pcb/routing.py",           # autorouter result, inside safe_write.guard_external
     "tools/sim.py",                   # SPICE driver deck
     "tools/sourcing/bom.py",          # fab BOM / CPL CSV outputs
 }

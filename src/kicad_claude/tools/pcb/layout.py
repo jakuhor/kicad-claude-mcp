@@ -791,7 +791,7 @@ def register(mcp) -> None:
         Recognizes `_P/_N`, `+/-`, and `DP/DM` (USB-style) suffixes. Only
         returns pairs where BOTH members exist on the PCB. Useful before
         autorouting — pairs detected here will be routed coupled by
-        Freerouting if the assigned net class has diff_pair_width / gap.
+        the autorouter if the assigned net class has diff_pair_width / gap.
         """
         tree, _ = _load_active_pcb()
         return {"pairs": ed.find_diff_pair_candidates(tree)}

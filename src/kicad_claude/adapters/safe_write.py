@@ -272,7 +272,7 @@ def _guarded_write(path, write, check, *, keep_backups, verify) -> Path | None:
 def guard_external(path: Path, run: Callable[[], object], *,
                    keep_backups: int = DEFAULT_KEEP_BACKUPS) -> tuple[object, Path | None]:
     """The same guard for a writer outside this process (pcbnew through KiCAD's
-    Python, Freerouting's SES import): lock check, backup, `run()`, re-parse.
+    Python, the autorouter's result): lock check, backup, `run()`, re-parse.
 
     A run that fails, or leaves a file that does not parse, puts the backup
     back. Returns `(run's result, backup)`.

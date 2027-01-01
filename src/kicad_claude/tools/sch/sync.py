@@ -163,7 +163,7 @@ def register(mcp) -> None:
         footprint lib_id the library index does not know is reported in
         `unresolved` — neither stops the rest of the update.
 
-        After this, Freerouting can actually route the board (pads have
+        After this, `autoroute_pcb` can route the board (pads have
         net assignments).
 
         `timeout_seconds` defaults to 0, which means "scale with the board":

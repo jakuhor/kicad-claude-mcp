@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+import sexpdata
 
 from kicad_claude.adapters import emc_review as er
 from kicad_claude.adapters import sch_io
@@ -574,6 +575,21 @@ def test_decoupling_on_a_board_without_stackup(tmp_path):
     bank = r["decoupling"]["banks"]["+3V3"]
     assert "L missing" in bank["z_profile_basis"]
     assert set(bank["z_profile_ohm"].values()) == {None} and bank["z_capacitive_ohm"]["100000"]
+
+
+def test_stackup_reads_every_sheet_of_a_dielectric():
+    """KiCAD writes a dielectric of several sheets as one layer with `addsublayer`."""
+    tree = sexpdata.loads("""(kicad_pcb (setup (stackup
+      (layer "F.Cu" (type "copper") (thickness 0.035))
+      (layer "dielectric 1" (type "prepreg") (thickness 0.1) (material "FR4") (epsilon_r 4)
+        addsublayer (thickness 0.3) (material "FR4") (epsilon_r 5))
+      (layer "In1.Cu" (type "copper") (thickness 0.035))
+      (layer "dielectric 2" (type "core") (thickness 1))
+      (layer "B.Cu" (type "copper") (thickness 0.035)))))""")
+    two, one = er._stackup(tree, ["F.Cu", "In1.Cu", "B.Cu"])
+    assert two["thickness_mm"] == 0.4
+    assert two["epsilon_r"] == pytest.approx(0.4 / (0.1 / 4 + 0.3 / 5))
+    assert one == {"between": ["In1.Cu", "B.Cu"], "thickness_mm": 1.0, "epsilon_r": None}
 
 
 def test_net_classes_by_token():

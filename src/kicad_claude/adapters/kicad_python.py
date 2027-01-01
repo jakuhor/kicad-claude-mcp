@@ -4,9 +4,6 @@ KiCAD ships its own Python 3.9 with the `pcbnew` SWIG bindings. The host
 Python (this MCP server, 3.10+) cannot import `pcbnew` directly because the
 bindings are compiled for KiCAD's exact Python version. Instead we shell out
 to KiCAD's Python and run a tiny script.
-
-This is the only way (without IPC API in KiCAD 11) to use KiCAD's native
-Specctra DSN export and SES import — `kicad-cli` v10 doesn't expose them.
 """
 
 from __future__ import annotations
@@ -104,72 +101,6 @@ def _run_pcbnew_script(script: str, *args: str, timeout: float = 60.0) -> str:
             f"stdout={r.stdout[-300:]} stderr={r.stderr[-300:]}"
         )
     return r.stdout
-
-
-# --------------------------------------------------------------------------- #
-# Public functions
-# --------------------------------------------------------------------------- #
-
-_EXPORT_DSN_SCRIPT = """
-import sys, os
-import pcbnew
-pcb_path, dsn_path = sys.argv[1], sys.argv[2]
-board = pcbnew.LoadBoard(pcb_path)
-if not board:
-    print("LoadBoard returned None", file=sys.stderr); sys.exit(1)
-ok = pcbnew.ExportSpecctraDSN(board, dsn_path)
-print("EXPORT_OK" if ok else "EXPORT_FAIL")
-sys.exit(0 if ok else 1)
-"""
-
-
-_IMPORT_SES_SCRIPT = """
-import sys, os
-import pcbnew
-pcb_path, ses_path = sys.argv[1], sys.argv[2]
-board = pcbnew.LoadBoard(pcb_path)
-if not board:
-    print("LoadBoard returned None", file=sys.stderr); sys.exit(1)
-ok = pcbnew.ImportSpecctraSES(board, ses_path)
-if not ok:
-    print("ImportSpecctraSES returned False", file=sys.stderr); sys.exit(1)
-saved = pcbnew.SaveBoard(pcb_path, board)
-print("IMPORT_OK" if saved else "IMPORT_FAIL")
-sys.exit(0 if saved else 1)
-"""
-
-
-def export_dsn(pcb_path: Path, dsn_path: Path, timeout: float = 60.0) -> Path:
-    """Export the .kicad_pcb to Specctra DSN at `dsn_path`.
-
-    Uses KiCAD's bundled Python (`pcbnew.ExportSpecctraDSN`).
-    """
-    pcb_path = Path(pcb_path).expanduser().resolve()
-    dsn_path = Path(dsn_path).expanduser().resolve()
-    if not pcb_path.is_file():
-        raise FileNotFoundError(pcb_path)
-    out = _run_pcbnew_script(
-        _EXPORT_DSN_SCRIPT, str(pcb_path), str(dsn_path), timeout=timeout
-    )
-    if not dsn_path.is_file():
-        raise KicadPythonError(
-            f"DSN file not produced at {dsn_path}; pcbnew said: {out.strip()}"
-        )
-    return dsn_path
-
-
-def import_ses(pcb_path: Path, ses_path: Path, timeout: float = 60.0) -> Path:
-    """Apply a Freerouting .ses session back into the .kicad_pcb (in-place)."""
-    pcb_path = Path(pcb_path).expanduser().resolve()
-    ses_path = Path(ses_path).expanduser().resolve()
-    if not pcb_path.is_file():
-        raise FileNotFoundError(pcb_path)
-    if not ses_path.is_file():
-        raise FileNotFoundError(ses_path)
-    _run_pcbnew_script(
-        _IMPORT_SES_SCRIPT, str(pcb_path), str(ses_path), timeout=timeout
-    )
-    return pcb_path
 
 
 # --------------------------------------------------------------------------- #

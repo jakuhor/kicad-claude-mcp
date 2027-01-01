@@ -262,15 +262,14 @@ def register(mcp) -> None:
         description: str = "",
     ) -> dict:
         """Create a net class for differential pairs: `diff_pair_width` and
-        `diff_pair_gap` (what Freerouting reads); other fields optional. Then
+        `diff_pair_gap` (what the autorouter reads); other fields optional. Then
         `assign_net_class` with a pattern covering both members, named `_P/_N`,
         `+/-` or `DP/DM`.
 
         Details:
 
-        Sets `diff_pair_width` and `diff_pair_gap` (the two fields KiCAD's
-        DSN exporter writes into the Specctra file so Freerouting routes
-        the pair coupled). `track_width` etc. are optional overrides.
+        Sets `diff_pair_width` and `diff_pair_gap` (the two fields the
+        autorouter reads to route the pair coupled). `track_width` etc. are optional overrides.
 
         Common targets:
           - USB 2.0 90Ω: diff_pair_width 0.2 mm, gap 0.18 mm
@@ -299,7 +298,7 @@ def register(mcp) -> None:
             "tip": (
                 "Run `assign_net_class` with patterns like 'USB_*' or 'HDMI_*' "
                 "to bind your diff pair nets. Make sure pair members use "
-                "_P/_N, +/-, or DP/DM suffixes so Freerouting recognizes them."
+                "_P/_N, +/-, or DP/DM suffixes so the autorouter recognizes them."
             ),
         }
 
