@@ -114,6 +114,26 @@ def test_shape_drc_separates_buckets(tmp_path: Path):
     assert shaped["schematic_parity_count"] == 0
 
 
+def test_items_excluded_in_kicad_are_not_errors(tmp_path: Path):
+    """kicad-cli keeps the severity of an excluded item and adds `excluded`."""
+    def item(kind, **more):
+        return {"type": kind, "severity": "error", "description": "", "items": [], **more}
+
+    waived = {"excluded": True, "comment": "Intentional"}
+    drc = kicad_cli._shape_drc({
+        "violations": [item("clearance"), item("courtyards_overlap", **waived)],
+        "unconnected_items": [item("unconnected_items"), item("unconnected_items", **waived)],
+        "schematic_parity": [item("net_conflict", **waived)]}, tmp_path / "d.json")
+    assert (drc["errors"], drc["unconnected_items_count"], drc["schematic_parity_count"],
+            drc["exclusions"]) == (1, 1, 0, 3)
+    assert drc["violations"][1]["severity"] == "exclusion"
+    assert drc["violations"][1]["comment"] == "Intentional"
+
+    erc = kicad_cli._shape_erc({"sheets": [{"path": "/", "violations": [
+        item("pin_not_connected", **waived)]}]}, tmp_path / "e.json")
+    assert (erc["errors"], erc["exclusions"], erc["sheets"][0]["errors"]) == (0, 1, 0)
+
+
 # ===== Slow: live kicad-cli =============================================== #
 
 

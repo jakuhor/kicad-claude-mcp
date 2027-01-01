@@ -6,7 +6,7 @@
 > review against the parts' datasheets, sourcing, manufacturing outputs,
 > signal-integrity calculations, RF design, and more.
 
-**157 MCP tools in 11 on-demand sets · 1290 tests (1188 fast, 90 acceptance, 12 network) · headless from idea to gerbers**
+**157 MCP tools in 11 on-demand sets · 1292 tests (1190 fast, 90 acceptance, 12 network) · headless from idea to gerbers**
 
 The server edits `.kicad_sch` / `.kicad_pcb` / `.kicad_pro` files directly, in
 KiCAD 10's own formatting — one added wire is a ten-line git diff, not a
@@ -301,7 +301,7 @@ all sets together about 20k, against 36.6k before the rework).
 
 ### Validation
 
-- **ERC and DRC** — `run_erc`, `run_drc` shell out to `kicad-cli` and parse the JSON (every sheet's violations; a violation kicad-cli 10.0.8 files under the root `/` although its items are on a child sheet is moved to that sheet by item UUID); `run_drc(summary=True)` returns counts by type and severity, `max_violations=N` caps the lists
+- **ERC and DRC** — `run_erc`, `run_drc` shell out to `kicad-cli` and parse the JSON (every sheet's violations; a violation kicad-cli 10.0.8 files under the root `/` although its items are on a child sheet is moved to that sheet by item UUID); `run_drc(summary=True)` returns counts by type and severity, `max_violations=N` caps the lists; items excluded in KiCad count as `exclusions`, not as errors, with the comment given there
 - **Custom DRC rules** — `add_drc_rule` writes `.kicad_dru` with constraint types (clearance, track_width, length, skew, diff_pair_gap, …) and conditions in KiCAD's expression language; `list_drc_rules`, `remove_drc_rule`, `clear_drc_rules`
 - **Net classes + fab presets** — `apply_fab_preset` with `jlcpcb_2l_default`, `jlcpcb_2l_advanced`, `jlcpcb_4l`, `aisler_2l`, `aisler_4l`, `pcbway_default`, `oshpark_4l`, `circuitninja_2l`, `permissive_prototype` (`list_fab_presets`). The presets live in `src/kicad_claude/data/fab_presets.json` (`description`, `source` URL, `rules` in `.kicad_pro` rule keys, mm): add a fab there, no code change. When the preset conflicts with the project's own rules it changes nothing and returns the comparison with `decision_required` (without a conflict only the rules applied); the caller picks `mode="project"`, `"preset"` or `"stricter"` (per-rule stricter value wins); `dry_run=True` previews. `add_net_class`, `add_diff_pair_class`, `assign_net_class` (one `net_pattern` or several `patterns`, with the `matched_nets` of each and a warning for a pattern that matches nothing; both list `tight_footprints`: parts on the class's nets whose own pad spacing is below its clearance, which DRC would flag), `list_net_classes`, `remove_net_class`; board minimums (clearance, track, via, hole) with `set_design_rules`
 
@@ -502,7 +502,8 @@ Runs on the board's real filled copper: every zone's filled polygons are rasteri
 - **`diff_bom`** — the BOM of two revisions (`git:<ref>`, a folder, or the working tree): designators added / removed, Value / Footprint / MPN / Manufacturer / LCSC / distributor numbers / DNP / exclude-from-BOM changes (`extra_fields` for more), quantity changes per BOM line (MPN, or value + footprint), MPNs new or gone.
 - **`export_fab_bom`** — assembly BOM + CPL in the fab's columns: `jlcpcb` (`Comment, Designator, Footprint, LCSC Part #`; `FB-NO-LCSC`) or `pcbway` (`Item #, Designator, Qty, Manufacturer, Mfg Part #, Description / Value, Package/Footprint, Type, Your Instructions / Notes`; `FB-NO-MPN`, `FB-NO-MFR`), CPL `Designator, Mid X, Mid Y, Layer, Rotation` from `kicad-cli pcb export pos`. DNP, excluded-from-BOM, test points, holes, fiducials and `exclude_refs` (consigned parts) are left out. Rotation offsets: `rotation_offsets={"^SOT-23": 180}` (footprint regex) or a `JLCPCB Rotation Offset` / `Rotation Offset` symbol field — no fab table is assumed.
 - **`update_symbol_fields`** — set fields on many symbols across the whole sheet hierarchy from `updates={"R7": {"MPN": "...", "Manufacturer": "..."}}` and / or a CSV (Reference / Designator column, one column per field). Dry run first (old → new list); `dry_run=False` writes each changed sheet through the guarded writer, every unit of a multi-unit symbol. Reused sheets are reported (a field is shared by every instance); `Reference` is refused.
-- **`fab_release_gate`** — one verdict, `FAB-READY` or `NOT FAB-READY`, with blockers and warnings: ERC errors; DRC errors, unconnected items and schematic parity (run without refilling or saving); errors from the power tree and connectivity reviews; the Gerber folder (errors, stale Gerbers, preset minimums); MPN coverage (blocking only with `require_mpn`); assembly and cross-verify errors (with the default `assembly_sides="auto"` a board with SMD parts on both sides adds a warning to confirm the assembler populates both); with `preset` the DFM check (`DFM-*` errors block, `dfm_score` reported); with `loads` the board thermal review (`TH-TJ` errors block); optionally the lifecycle audit (`LC-EOL` blocks). Read-only.
+- **`fab_release_gate`** — one verdict, `FAB-READY` or `NOT FAB-READY`, with blockers and warnings: ERC errors; DRC errors, unconnected items and schematic parity (run without refilling or saving); errors from the power tree and connectivity reviews; the Gerber folder (errors, stale Gerbers, preset minimums); MPN coverage (blocking only with `require_mpn`); assembly and cross-verify errors (with the default `assembly_sides="auto"` a board with SMD parts on both sides adds a warning to confirm the assembler populates both); with `preset` the DFM check (`DFM-*` errors block, `dfm_score` reported); with `loads` the board thermal review (`TH-TJ` errors block); optionally the lifecycle audit (`LC-EOL` blocks). ERC / DRC items excluded in KiCad do not block; their number is a warning. Read-only.
+- **Skill `fab-checklist`** — the whole pre-flight around the gate: rules, schematic, layout, assembly / fit / parts, export, the manual looks (connector orientation, exported Gerbers, fab preview) and a report with written waivers
 
 ### Multi-board projects
 
@@ -757,8 +758,9 @@ kicad-claude-mcp/
 │   ├── indexer/                       # KiCAD library indexing (~10 MB cache)
 │   ├── templates/                     # blank project / sheet / PCB
 │   └── utils/                         # logging, geometry (mm, grid snap), paths
+├── skills/fab-checklist/              # plugin skill: pre-flight before a board goes to the fab
 ├── skills/project-page/               # plugin skill: SKILL.md, scripts/check_page.py (browser check)
-├── tests/                             # 1188 fast + 90 acceptance + 12 network tests
+├── tests/                             # 1190 fast + 90 acceptance + 12 network tests
 └── docs/open_points.md                # the open-items queue
 ```
 
@@ -786,7 +788,7 @@ Open work and new field reports live in [`docs/open_points.md`](./docs/open_poin
 
 ```bash
 uv run mcp dev server.py                          # MCP Inspector (browser UI)
-uv run pytest -m "not slow and not network" -q    # 1188 fast tests, ~2 min
+uv run pytest -m "not slow and not network" -q    # 1190 fast tests, ~2 min
 uv run pytest -m "slow" -q                        # 90 acceptance tests via kicad-cli (~8 min)
 uv run pytest -m "network" -q                     # 12 live distributor / vendor tests
 ```

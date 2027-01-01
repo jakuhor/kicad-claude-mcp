@@ -60,12 +60,17 @@ def _list_files(p: Path) -> list[str]:
     return sorted(f.name for f in p.iterdir() if f.is_file())
 
 
+def _severity(v: dict) -> str:
+    """Severity of a raw violation. kicad-cli keeps error / warning on an item
+    the user excluded in KiCad and marks it `excluded`."""
+    return "exclusion" if v.get("excluded") else (v.get("severity") or "").lower()
+
+
 def _summarize_violations(violations: list[dict]) -> Counter:
     """Count violations by severity ('error', 'warning', 'exclusion', ...)."""
     counts: Counter = Counter()
     for v in violations:
-        sev = (v.get("severity") or "unknown").lower()
-        counts[sev] += 1
+        counts[_severity(v) or "unknown"] += 1
     return counts
 
 
@@ -74,7 +79,7 @@ def _shape_violation(v: dict) -> dict:
     items = v.get("items") or []
     shaped = {
         "type": v.get("type") or v.get("error_type") or "",
-        "severity": (v.get("severity") or "").lower(),
+        "severity": _severity(v),
         "description": v.get("description", ""),
         "items": [
             {
@@ -88,6 +93,8 @@ def _shape_violation(v: dict) -> dict:
             for it in items
         ],
     }
+    if v.get("comment"):
+        shaped["comment"] = v["comment"]
     if v.get("sheet"):
         shaped["sheet"] = v["sheet"]
     return shaped
@@ -692,6 +699,8 @@ def _shape_drc(data: dict, raw_path: Path) -> dict:
     parity = data.get("schematic_parity") or []
     unconnected = data.get("unconnected_items") or []
     counts = _summarize_violations(violations)
+    open_parity = [v for v in parity if not v.get("excluded")]
+    open_unconnected = [v for v in unconnected if not v.get("excluded")]
     return {
         "kind": "drc",
         "source": data.get("source", ""),
@@ -699,10 +708,11 @@ def _shape_drc(data: dict, raw_path: Path) -> dict:
         "date": data.get("date", ""),
         "errors": counts.get("error", 0),
         "warnings": counts.get("warning", 0),
-        "exclusions": counts.get("exclusion", 0),
+        "exclusions": (counts.get("exclusion", 0) + len(parity) - len(open_parity)
+                       + len(unconnected) - len(open_unconnected)),
         "total_violations": sum(counts.values()),
-        "unconnected_items_count": len(unconnected),
-        "schematic_parity_count": len(parity),
+        "unconnected_items_count": len(open_unconnected),
+        "schematic_parity_count": len(open_parity),
         "violations": [_shape_violation(v) for v in violations],
         "unconnected_items": [_shape_violation(v) for v in unconnected],
         "schematic_parity": [_shape_violation(v) for v in parity],

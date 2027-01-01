@@ -751,7 +751,8 @@ def register(mcp) -> None:
         (DFM-* errors block, `dfm_score` reported); with `loads` the board
         thermal review of `analyze_board_thermal` (TH-TJ errors block - a Tj
         above Tj max on a datasheet Rθ); optionally `audit_lifecycle` (LC-EOL
-        blocks). Warnings never block.
+        blocks). Warnings never block. ERC and DRC items excluded in KiCad do
+        not block; their number is a warning.
         Read-only.
         """
         from kicad_claude.tools.common import project_netlist
@@ -761,15 +762,18 @@ def register(mcp) -> None:
 
         erc = kicad_cli.run_erc(proj.sch_path, output_json=Path(tempfile.gettempdir())
                                 / f"{proj.name}-gate.erc.json")
-        gates["erc"] = {"errors": erc.get("errors", 0), "warnings": erc.get("warnings", 0)}
+        gates["erc"] = {k: erc.get(k, 0) for k in ("errors", "warnings", "exclusions")}
         if gates["erc"]["errors"]:
             blockers.append(f"ERC: {gates['erc']['errors']} error(s)")
         if gates["erc"]["warnings"]:
             warnings.append(f"ERC: {gates['erc']['warnings']} warning(s)")
+        if gates["erc"]["exclusions"]:
+            warnings.append(f"ERC: {gates['erc']['exclusions']} item(s) excluded in KiCad")
 
         drc = kicad_cli.run_drc(state.get_active_board_path(), schematic_parity=True,
                                 output_json=Path(tempfile.gettempdir()) / f"{proj.name}-gate.drc.json")
-        gates["drc"] = {k: drc.get(k, 0) for k in ("errors", "warnings", "unconnected_items_count",
+        gates["drc"] = {k: drc.get(k, 0) for k in ("errors", "warnings", "exclusions",
+                                                   "unconnected_items_count",
                                                    "schematic_parity_count")}
         for k, label in (("errors", "DRC errors"), ("unconnected_items_count", "unconnected items"),
                          ("schematic_parity_count", "schematic parity issues")):
@@ -777,6 +781,8 @@ def register(mcp) -> None:
                 blockers.append(f"DRC: {gates['drc'][k]} {label}")
         if gates["drc"]["warnings"]:
             warnings.append(f"DRC: {gates['drc']['warnings']} warning(s)")
+        if gates["drc"]["exclusions"]:
+            warnings.append(f"DRC: {gates['drc']['exclusions']} item(s) excluded in KiCad")
 
         nl = power_review.parse_netlist(project_netlist(netlist_path))
         rev = _review(nl, rail_voltages or {})

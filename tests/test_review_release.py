@@ -648,6 +648,39 @@ def test_fab_release_gate_flags_a_second_smd_side(tmp_path, monkeypatch):
     r = mcp._tool_manager.get_tool("fab_release_gate").fn(
         rail_voltages={"VIN": 12}, netlist_path=str(tmp_path / "s.net"))
     assert any(w.startswith("AS-SIDE") and "assembly_sides" in w for w in r["warnings"])
+    assert not any("excluded" in w for w in r["warnings"])
+    # items excluded in KiCad stay visible and do not block
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: {"errors": 0, "exclusions": 2})
+    r = mcp._tool_manager.get_tool("fab_release_gate").fn(
+        rail_voltages={"VIN": 12}, netlist_path=str(tmp_path / "s.net"))
+    assert "DRC: 2 item(s) excluded in KiCad" in r["warnings"]
+    assert not any(b.startswith("DRC") for b in r["blockers"])
+
+
+def test_fab_checklist_skill_names_real_tools_and_arguments():
+    import inspect
+    import re
+    from pathlib import Path
+
+    from mcp.server.fastmcp import FastMCP
+
+    from kicad_claude import toolsets
+
+    text = (Path(__file__).parents[1] / "skills/fab-checklist/SKILL.md").read_text(encoding="utf-8")
+    assert "name: fab-checklist" in text.split("---")[1]
+    sets = re.search(r"load_toolset\((\[.*?\])\)", text).group(1)
+    mcp = FastMCP("t")
+    toolsets.install(mcp, startup=",".join(["core", *json.loads(sets)]))
+    tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}
+    fixes = {"annotate_schematic", "update_pcb_from_schematic"}         # set `sch`, named as fixes
+    not_tools = {"dry_run", "without_model", "require_mpn", "temp_range_c"}
+    named = set(re.findall(r"`([a-z]+(?:_[a-z0-9]+)+)", text)) - fixes - not_tools
+    assert "fab_release_gate" in named and named - set(tools) == set()
+    assert all(toolsets.owner_of(n) for n in fixes)
+    for name, args in re.findall(r"`([a-z]+(?:_[a-z0-9]+)*)\(([^`]*)\)", text):
+        if name in tools:
+            used = set(re.findall(r"(\w+)=", args))
+            assert used <= set(inspect.signature(tools[name]).parameters), name
 
 
 def test_dfm_round_pads_are_round(tmp_path):
