@@ -74,10 +74,19 @@ class FakeHttp:
             if "/Product/" in url:
                 return _Resp(_json("avx_product.json"))
             return _Resp(_json("avx_bias.json" if "/Chart/20/23/" in url else "avx_temp.json"))
+        if url == f"{cc.TAIYO_URL}/charactericticGraph":
+            new = params["productNoList"] == "MSASE21GAB5106KTNA01"
+            return _Resp(text=(FIX / "taiyo_graph.html").read_text(encoding="utf-8") if new else "<graphtabs>")
+        if url == f"{cc.TAIYO_URL}/detail":
+            return _Resp(text={"EMK212ABJ106KG-T": (FIX / "taiyo_renamed.html").read_text(encoding="utf-8"),
+                               "BRL2012T100M": "<title>BRL2012T100M | INDUCTORS | TAIYO</title>"}.get(
+                                   params["pn"], "<title>X |  | TAIYO</title>"))
         raise AssertionError(url)
 
-    def post(self, url, json=None, **kw):
-        self.sent.append((url, json))
+    def post(self, url, json=None, data=None, **kw):
+        self.sent.append((url, json or data))
+        if url == f"{cc.TAIYO_URL}/graphRest":
+            return _Resp(_json("taiyo_dcb.json") if data["gtype"] == "CDCBA" else {"graphChartData": "[]"})
         if url.endswith("/pn"):
             return _Resp(_json("kemet_pn.json") if json["partNumber"].startswith("C0805C")
                          else "No match found.")
@@ -96,6 +105,8 @@ def test_vendor_routing():
     assert cc.vendor_for("08055C104KAT2A") == "avx"
     assert cc.vendor_for("KGM21AR51C106KU") == "avx"
     assert cc.vendor_for("X", "KYOCERA AVX") == "avx"
+    assert cc.vendor_for("EMK212ABJ106KG-T") == cc.vendor_for("MSASE21GAB5106KTNA01") == "taiyo"
+    assert cc.vendor_for("X", "Taiyo Yuden") == "taiyo"
     assert cc.vendor_for("X", "Murata Electronics") == "murata"    # field wins
     assert cc.vendor_for("GRM21BR61E106KA73", "TDK") is None       # named other maker
     assert cc.fetch("C2012X5R1E106K125AB", http=FakeHttp())["status"] == "unsupported"
@@ -151,6 +162,49 @@ def test_avx_curves_and_not_found():
                                       f"{cc.AVX_URL}/Chart/20/23/0805YD106KAT2A",
                                       f"{cc.AVX_URL}/Chart/20/22/0805YD106KAT2A"]
     assert cc.fetch("08055C999KAT2A", http=h)["status"] == "not_found"   # 404
+
+
+def test_taiyo_yuden_follows_a_renamed_part():
+    h = FakeHttp()
+    r = cc.fetch("EMK212ABJ106KG-T", http=h)
+    assert r["status"] == "error" and "graphRest" in r["error"]              # an empty temperature graph
+    page = (FIX / "taiyo_graph.html").read_text(encoding="utf-8")
+    only_bias = cc._taiyo_tabs(page)
+    assert set(only_bias) == {"CDCBA", "CTCCP"}
+    h.get = lambda url, params=None, get=h.get, **kw: _Resp(text=get(url, params).text.replace("CTCCP", "OTHER"))
+    r = cc.fetch("EMK212ABJ106KG-T", http=h)
+    assert r["status"] == "fetched" and r["vendor_pn"] == "MSASE21GAB5106KTNA01" and "renamed" in r["hint"]
+    cb = r["curves"]["C_bias"]
+    assert cb["points"][0] == [0.0, 100.0] and cb["points"][-1] == [16.0, pytest.approx(13.575)]
+    form = h.sent[-1][1]
+    assert form["ginfodatas"] == "MSASE21GAB5106KTNA01:::DCB:::FF0000:::351:::true:::true" and form["tabidx"] == "4"
+    assert cc.fetch("JMK107XXX", http=h)["status"] == "not_found"
+    assert cc.fetch("BRL2012T100M", "Taiyo Yuden", http=h)["status"] == "no_curves"
+
+
+@pytest.mark.parametrize("text, key, at, kept", [
+    ("Part,C2012\nDC Bias [V],Capacitance [uF]\n0,8\n5,6\n10,2\n", "C_bias", 10, 25),
+    ("DC Bias (V);Capacitance Change (%)\n0;0\n10;-60\n", "C_bias", 10, 40),
+    ("Voltage[V]\tCap ratio[%]\n0\t100\n10\t40\n", "C_bias", 10, 40),
+    ("DC Bias:,0V\nTemperature [\u2103],Capacitance [nF]\n-55,90\n15,98\n35,102\n125,80\n", "C_temp", 125, 80)])
+def test_downloaded_csv(tmp_path, text, key, at, kept):
+    for enc in ("utf-8-sig", "utf-16", "cp932"):
+        f = tmp_path / "c.csv"
+        f.write_text(text, encoding=enc)
+        k, curve = cc.parse_csv(f)
+        assert k == key and dss.curve_at(curve, at) == pytest.approx(kept)
+        assert dss.curve_at(curve, 0 if key == "C_bias" else 25) == pytest.approx(100)
+
+
+@pytest.mark.parametrize("text, why", [
+    ("0,8\n5,6\n", "no table with a header"), ("Frequency [Hz],Capacitance [uF]\n1,8\n5,6\n", "neither clearly"),
+    ("DC Bias [V],ESR [ohm]\n0,8\n5,6\n", "no capacitance"), ("DC Bias [V],Capacitance [uF]\n5,8\n10,6\n", "include 0 V"),
+    ("DC Bias [V],Cap [%]\n0,0\n5,-400\n", "more than 100")])
+def test_unclear_csv_is_refused(tmp_path, text, why):
+    f = tmp_path / "c.csv"
+    f.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=why):
+        cc.parse_csv(f)
 
 
 def test_changed_format_is_an_error_not_a_guess():
@@ -233,7 +287,8 @@ def test_mlcc_hot_uses_the_temperature_curve(tmp_path):
 @pytest.mark.parametrize("mpn, vendor", [("GRM21BR61E106KA73L", "murata"),
                                          ("CL21A106KAYNNNE", "samsung"),
                                          ("C0805C104K5RACTU", "kemet"),
-                                         ("0805YD106KAT2A", "avx")])
+                                         ("0805YD106KAT2A", "avx"),
+                                         ("EMK212ABJ106KG-T", "taiyo")])
 def test_live_vendor(mpn, vendor):
     r = cc.fetch(mpn, temps_c=(85,))
     assert r["status"] == "fetched" and r["vendor"] == vendor, r
@@ -273,3 +328,13 @@ def test_fetch_cap_curves_tool_caches_and_merges(tmp_path, monkeypatch):
     nl = pr.parse_netlist(nl_path)
     specs = common.specs_by_ref(nl)
     assert set(specs) == {"C1", "C2"} and "C_bias" in specs["C1"]["curves"]
+
+    # a curve the user downloaded, for a vendor that blocks automated clients
+    csv = tmp_path / "tdk.csv"
+    csv.write_text("DC Bias [V],Capacitance [uF]\n0,10\n25,4\n", encoding="utf-8")
+    r = tool(import_csv={"C2012X5R1E106K125AB": [str(csv)]})["parts"]
+    assert list(r) == ["C2012X5R1E106K125AB"] and r["C2012X5R1E106K125AB"]["status"] == "imported"
+    assert r["C2012X5R1E106K125AB"]["refs"] == ["C3"] and len(fake.sent) == n
+    assert common.specs_by_ref(nl)["C3"]["curves"]["C_bias"]["points"][-1] == [25.0, 40.0]
+    with pytest.raises(ValueError, match="cannot be combined"):
+        tool(parts=["C1"], import_csv={"X": [str(csv)]})

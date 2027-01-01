@@ -7,6 +7,7 @@ Tools:
     what_if           — change part values / DNP and see what the reviews say
     audit_lifecycle   — lifecycle / stock of every MPN at the distributors
     review_assembly   — assembly checks + schematic <-> PCB cross-verify
+    check_voltage_spacing — copper spacing vs the voltage between nets (IPC-2221B)
     check_panel_fit   — how the parts at one board edge meet a wall or front panel
     fab_release_gate  — one FAB-READY / NOT FAB-READY verdict with the blockers
 """
@@ -34,6 +35,7 @@ from kicad_claude.adapters import (
     project_settings,
     sch_io,
     spice_auto,
+    voltage_spacing,
 )
 
 logger = logging.getLogger("kicad-claude.tools.review.release")
@@ -174,7 +176,8 @@ def register(mcp) -> None:
         (GB-DRILL-OUTSIDE), Gerbers older than the `.kicad_pcb`
         (GB-STALE), and with `preset` (see `list_fab_presets`) the narrowest
         conductor draw and smallest drill vs the fab minimum (GB-MIN-TRACE,
-        GB-MIN-DRILL). Per file: function, polarity, apertures, draws,
+        GB-MIN-DRILL). An IPC-D-356 netlist (`*.d356`) in the folder, or beside
+        `gerbers/`, must have the nets of the board (GB-NETLIST). Per file: function, polarity, apertures, draws,
         flashes, regions, extent; per drill file: tool table with hits.
         """
         folder = _fab_dir(fab_dir)
@@ -615,6 +618,60 @@ def register(mcp) -> None:
             nl = power_review.parse_netlist(project_netlist(netlist_path))
             out["cross_verify"] = assembly_review.cross_verify(tree, nl)
         return out
+
+    @mcp.tool()
+    @on_board
+    def check_voltage_spacing(
+        rail_voltages: dict[str, float | list[float]] | None = None,
+        coating: Literal["solder_mask", "conformal", "none"] = "solder_mask",
+        above_3050m: bool = False,
+        netlist_path: str = "",
+    ) -> dict:
+        """Copper closer than IPC-2221B Table 6-1 asks for the voltage between
+        its nets (`HV-SPACING`). Voltages come from `analyze_power_tree`; add the
+        inputs and high-voltage nets as `rail_voltages={"/VIN": 48, "/SW": [-5, 60]}`.
+        `coating`: what covers the outer layers.
+
+        Details:
+
+        The voltage of a pair is the largest difference the two nets can have: a
+        number means 0 V up to that value, because a rail can be off while the
+        other is up; [lowest, highest] is taken as is, for a net that swings (peak
+        values). Grounds are 0 V. Across an isolation barrier give the nets of
+        one side a range with the working voltage. A switch node gets the range of
+        the regulator's input and output when both are known.
+
+        Columns of the table: inner layers B1. Outer layers with `solder_mask` B4,
+        two pads A6, as the mask leaves both open; `conformal` (coated after
+        assembly) A5 and A7; `none` B2 and A6, or B3 with `above_3050m`. B4 asks
+        for a permanent polymer coating; that the solder mask counts as one is the
+        usual reading, and it needs a mask without openings there. Use `none` if
+        in doubt.
+
+        KiCAD's DRC measures the copper on a temporary copy: tracks, vias, pads
+        and filled zones. Fill the zones first. `findings` has one entry per net
+        pair with its closest place; pads of one part are `info`, because the
+        footprint sets their gap. `nets_without_voltage` were not checked against
+        each other; `near_unknown` lists those closer to a net above 15 V than it
+        needs to 0 V, so give their voltage.
+
+        This is a spacing rule for function, not a safety approval: creepage and
+        clearance to mains or across a safety barrier follow IEC 62368-1 or the
+        standard of the product, and are larger.
+        """
+        from kicad_claude.tools.common import datasheet_values, project_netlist, specs_by_ref
+
+        given = dict(rail_voltages or {})
+        nl = power_review.parse_netlist(project_netlist(netlist_path))
+        tree = sch_io.parse_file(state.get_active_board_path())
+        nets = voltage_spacing.board_nets(tree)
+        if wrong := sorted(set(given) - set(nl.nets) - nets):
+            raise ValueError(f"rail_voltages: no such net {wrong}")
+        # the power tree works with one voltage per net; a range has none
+        power = power_review.analyze(nl, datasheet=datasheet_values(nl), specs=specs_by_ref(nl), rail_voltages={
+            n: v for n, v in given.items() if not isinstance(v, (list, tuple))})
+        known = voltage_spacing.ranges(power, nets, given)
+        return voltage_spacing.check(tree, known, coating, above_3050m)
 
     @mcp.tool()
     @on_board

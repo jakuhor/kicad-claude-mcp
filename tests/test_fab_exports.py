@@ -297,3 +297,39 @@ def test_render_and_step_name_the_parts_they_miss(tiny_board):
     assert r["without_model"]["none"] == ["R2"]
     r = tiny_board["call"]("export", kind="step", options={"component_filter": "R1"})
     assert "without_model" not in r
+
+
+# ===== IPC-D-356 and IPC-2581 (OP-46) ====================================== #
+
+
+@pytest.mark.slow
+def test_d356_and_ipc2581(tiny_board):
+    """Both files, and the net check of the D-356 file against the board."""
+    import re
+
+    from kicad_claude.adapters import gerber_review
+
+    pcb, call = Path(tiny_board["files"]["pcb"]), tiny_board["call"]
+    nets = iter(["/a very long/net name Übersicht", "GND", "gnd", "+3V3"])      # aliases, spaces, a case twin
+    text = re.sub(r'\(pad "[12]" smd \w+', lambda m: f'{m[0]} (net "{next(nets)}")', pcb.read_text(encoding="utf-8"))
+    pcb.write_text(text, encoding="utf-8")
+
+    res = call("export_fab_package", include_render=False)
+    d356 = Path(res["steps"]["d356"]["output_path"])
+    assert d356.name == "tb.d356" and gerber_review.check_d356(d356, pcb)[1] == []
+    gerbers = Path(res["output_dir"]) / "gerbers"
+    found = gerber_review.analyze(gerbers, None, pcb)
+    assert found["d356"]["nets"] == 3 and not [f for f in found["findings"] if f["rule"] == "GB-NETLIST"]
+    pcb.write_text(text.replace('"+3V3"', '"+5V"'), encoding="utf-8")
+    bad = [f for f in gerber_review.analyze(gerbers, None, pcb)["findings"] if f["rule"] == "GB-NETLIST"]
+    assert "+5V" in bad[0]["message"] and "+3V3" in bad[0]["message"] and bad[0]["severity"] == "error"
+
+    xml = call("export", kind="ipc2581", options={"version": "B"})
+    assert '<IPC-2581 revision="B"' in Path(xml["output_path"]).read_text(encoding="utf-8")[:600]
+    assert "d356" not in call("export_fab_package", include_render=False, include_d356=False)["steps"]
+
+
+@pytest.mark.parametrize("bad", [{"version": "D"}, {"units": "mil"}])
+def test_ipc2581_rejects_bad_choices(tmp_path, bad):
+    with pytest.raises(kicad_cli.KicadCliError):
+        kicad_cli.export_ipc2581(tmp_path / "x.kicad_pcb", tmp_path / "x.xml", **bad)

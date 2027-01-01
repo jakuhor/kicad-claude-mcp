@@ -361,6 +361,7 @@ RAW_WRITERS_ALLOWED = {
     "adapters/design_diff.py",        # git snapshots into a temp folder
     "adapters/digikey.py",            # OAuth token cache
     "adapters/fit_model.py",          # STL files; bare boards in a temp folder
+    "adapters/voltage_spacing.py",    # board copy and DRC rules in a temp folder
     "adapters/kicad_python.py",       # pad map handed to KiCAD's Python
     "adapters/parts3d.py",            # part bodies for the HTML page
     "adapters/parts_cost.py",         # parts list for the HTML page

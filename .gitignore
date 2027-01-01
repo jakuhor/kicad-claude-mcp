@@ -24,6 +24,7 @@ env/
 # Project artifacts
 third_party/freerouting.jar
 third_party/*.jar
+third_party/KiCadRoutingTools/
 .cache/
 .backups/
 

@@ -2,8 +2,8 @@
 
 Tools (2):
     export             — one output by kind: gerbers, drill, pos, bom, netlist,
-                         render, step, svg (the per-kind functions below)
-    export_fab_package — bundled gerbers + drill + pos + bom + render in <project>/fab/
+                         render, step, svg, d356, ipc2581 (the per-kind functions below)
+    export_fab_package — bundled gerbers + drill + pos + bom + d356 + render in <project>/fab/
 
 All tools default to writing into `<project>/fab/` so a single project ends
 up with a clean, fab-house-ready directory.
@@ -261,24 +261,47 @@ def register(mcp) -> None:
             timeout=timeout_seconds,
         )
 
+    def export_d356(output_path: str | None = None, timeout_seconds: float = 60.0) -> dict:
+        """Export the IPC-D-356 netlist for the electrical test."""
+        out = Path(output_path).expanduser() if output_path else _fab_dir() / f"{state.get_active().name}.d356"
+        return kicad_cli.export_d356(state.get_active_board_path(), out, timeout=timeout_seconds)
+
+    def export_ipc2581(
+        output_path: str | None = None,
+        version: str = "C",
+        units: str = "mm",
+        mpn_field: str = "MPN",
+        manufacturer_field: str = "Manufacturer",
+        timeout_seconds: float = 180.0,
+    ) -> dict:
+        """Export the board as one IPC-2581 XML file."""
+        out = (Path(output_path).expanduser() if output_path
+               else _fab_dir() / f"{state.get_active().name}-ipc2581.xml")
+        return kicad_cli.export_ipc2581(
+            state.get_active_board_path(), out, version=version, units=units,
+            mpn_field=mpn_field, manufacturer_field=manufacturer_field, timeout=timeout_seconds)
+
     exporters = {
         "gerbers": export_gerbers, "drill": export_drill, "pos": export_pos,
         "bom": export_bom, "netlist": export_netlist, "render": render_pcb_3d,
         "step": export_step_3d, "svg": export_pcb_svg,
+        "d356": export_d356, "ipc2581": export_ipc2581,
     }
 
     @mcp.tool()
 
     @on_board
     def export(
-        kind: Literal["gerbers", "drill", "pos", "bom", "netlist", "render", "step", "svg"],
+        kind: Literal["gerbers", "drill", "pos", "bom", "netlist", "render", "step", "svg",
+                      "d356", "ipc2581"],
         output: str = "",
         options: dict[str, Any] | None = None,
         timeout_seconds: float | None = None,
     ) -> dict:
         """Export one manufacturing / documentation output via kicad-cli.
 
-        `kind`: gerbers, drill, pos, bom, netlist, render (3D PNG), step, svg.
+        `kind`: gerbers, drill, pos, bom, netlist, render (3D PNG), step, svg,
+        d356 (electrical-test netlist), ipc2581 (XML).
         `output`: folder (gerbers, drill, svg) or file; default under
         `<project>/fab/`. `options`: per-kind settings (see help), e.g.
         `{"layers": ["F.Cu", "B.Cu"]}`, `{"side": "front"}`, `{"format": "spice"}`.
@@ -308,8 +331,13 @@ def register(mcp) -> None:
             (`vrml`). Mounting holes, fiducials and test points are left out.
           - svg: layers (copper, silk, mask, Edge.Cuts), fit_page_to_board
             [true], black_and_white [false].
+          - d356: no options. IPC-D-356A: nets, pads and vias the fab tests
+            the bare board against.
+          - ipc2581: version [C] B|C, units [mm] mm|in, mpn_field [MPN],
+            manufacturer_field [Manufacturer] (the symbol fields for the part
+            numbers in its BOM).
 
-        Default timeouts: render 180 s, step 240 s, gerbers 120 s, others 60 s.
+        Default timeouts: render and ipc2581 180 s, step 240 s, gerbers 120 s, others 60 s.
         """
         fn = exporters[kind]
         params = inspect.signature(fn).parameters
@@ -335,18 +363,23 @@ def register(mcp) -> None:
         output_dir: str | None = None,
         include_render: bool = True,
         include_svg: bool = False,
+        include_d356: bool = True,
         bom_fields: list[str] | None = None,
         timeout_seconds: float = 240.0,
     ) -> dict:
         """One-shot fab export to `<project>/fab/`: gerbers, drill, pos, BOM
-        (`bom_fields` columns; the default includes MPN and Manufacturer) and
-        an optional top render (`include_render`). Overwrites
+        (`bom_fields` columns; the default includes MPN and Manufacturer),
+        IPC-D-356 netlist and an optional top render (`include_render`). Overwrites
         `<project>/fab/<name>-bom.csv`.
 
         Details:
 
         Produces a directory ready to zip and send to a fab house. If
         `include_render` is True, also writes a 3D render of the top side.
+
+        `include_d356` writes `<name>.d356`, which the fab compares with the
+        Gerbers and uses for the electrical test; `analyze_gerbers` checks its
+        nets against the board.
 
         `bom_fields` is the BOM's column list. The default carries the sourcing
         fields (`MPN`, `Manufacturer`) as well as the reference/value/footprint
@@ -392,6 +425,13 @@ def register(mcp) -> None:
             )
         except kicad_cli.KicadCliError as e:
             results["steps"]["bom"] = {"error": str(e)}
+        # Netlist for the electrical test
+        if include_d356:
+            try:
+                results["steps"]["d356"] = kicad_cli.export_d356(
+                    state.get_active_board_path(), base / f"{proj.name}.d356", timeout=timeout_seconds)
+            except kicad_cli.KicadCliError as e:
+                results["steps"]["d356"] = {"error": str(e)}
         # Render (optional)
         if include_render:
             try:

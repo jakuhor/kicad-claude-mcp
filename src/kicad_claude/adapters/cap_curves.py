@@ -2,7 +2,7 @@
 web tools, cached per project in `<project>/datasheets/curves/<MPN>.json`.
 
 None of these endpoints is a documented public API: they are the JSON back
-ends of each vendor's design tool (see docs, OP-52 research). A response
+ends of each vendor's design tool (found by reading its web page). A response
 that does not parse is reported as `error: "format changed"`, never guessed
 around. Only the MPN is sent.
 
@@ -18,6 +18,14 @@ around. Only the MPN is sent.
     `Chart/<type>/<id>/<pn>` (23 DC bias, 22 temperature). Measured or
     modelled is not stated (`method: "vendor"`); its DC bias at 85 °C equals
     the 25 °C curve, so it gives no `C_bias_at`.
+  - Taiyo Yuden TY-COMPAS: `ds.yuden.co.jp/TYCOMPAS/ut/charactericticGraph`
+    holds one `<graphtab>` per graph, whose attributes are the parameters of
+    `graphRest` (`CDCBA` DC bias, `CTCCP` temperature, both in %). It has
+    curves for the current part numbers only; `detail` names the new number
+    of a renamed part.
+
+`import_csv` reads a curve that the user downloaded (TDK blocks automated
+clients).
 
 Stored curves use the spec-cache CURVE format, with y as the RETAINED
 share in "%": `C_bias` 100 at 0 V (of nominal), `C_temp` 100 at 25 °C,
@@ -28,6 +36,8 @@ so it includes the temperature effect). Vendors give the change rate
 
 from __future__ import annotations
 
+import csv
+import html
 import json
 import re
 import time
@@ -40,7 +50,7 @@ from kicad_claude.adapters import datasheet_index as dsi
 from kicad_claude.utils.tls import ssl_context
 
 CURVES_DIR = "curves"
-VENDORS = ("murata", "samsung", "kemet", "avx")
+VENDORS = ("murata", "samsung", "kemet", "avx", "taiyo")
 POINTS = 40              # stored points per curve (vendor curves have 60-500)
 MIN_INTERVAL_S = 1.0     # between two requests to one host
 DEFAULT_TEMPS_C = (85.0, 105.0, 125.0)
@@ -49,6 +59,7 @@ MURATA_URL = "https://ds.murata.com/simserve/characteristics"
 SAMSUNG_URL = "https://weblib.samsungsem.com/mlcc/mlcc-ec-data-sheet.do"
 KEMET_URL = "https://ksim3.kemet.com"
 AVX_URL = "https://spicat.kyocera-avx.com/api"
+TAIYO_URL = "https://ds.yuden.co.jp/TYCOMPAS/ut"
 _UA = "Mozilla/5.0 (compatible; kicad-claude)"
 
 _MURATA_RE = re.compile(r"^(GRM|GCM|GCJ|GJM|GRT|GCQ|GQM|GA2|GA3|GRJ|GCE|GCG|GXT|GMD|KCM|KC3|KRM|"
@@ -60,6 +71,9 @@ _KEMET_RE = re.compile(r"^C(0201|0402|0603|0805|1206|1210|1808|1812|1825|2220|22
 # value, tolerance, "A" failure rate, termination)
 _AVX_RE = re.compile(r"^(KGM|KAM)\d\d|^(0201|0402|0603|0805|1206|1210|1812|1825|2220|2225)"
                      r"[0-9A-Z][A-Z]\d{3}[A-Z]A[0-9A-Z]", re.I)
+
+# the codes before the renaming (EMK212ABJ106KG-T) and after it (MSASE21GAB5106KTNA01)
+_TAIYO_RE = re.compile(r"^[A-Z]MK\d{3}[A-Z0-9]|^M[A-Z]{4}\d{2}[A-Z0-9]{6}", re.I)
 
 
 class FormatChanged(ValueError):
@@ -79,7 +93,7 @@ def vendor_for(mpn: str, manufacturer: str = "") -> str | None:
     if manufacturer.strip():
         return None   # a named other maker: never guess from the prefix
     for v, rx in (("murata", _MURATA_RE), ("samsung", _SAMSUNG_RE), ("kemet", _KEMET_RE),
-                  ("avx", _AVX_RE)):
+                  ("avx", _AVX_RE), ("taiyo", _TAIYO_RE)):
         if rx.match(mpn.strip()):
             return v
     return None
@@ -316,8 +330,143 @@ def fetch_avx(http, mpn: str, temps_c) -> dict:
             "source_url": f"{AVX_URL}/Product/{mpn}", "curves": curves}
 
 
+# ---- Taiyo Yuden --------------------------------------------------------- #
+
+
+def _taiyo_tabs(page: str) -> dict[str, dict]:
+    """{graph type: attributes} of the `<graphtab>` elements."""
+    tabs = {}
+    for tag in re.findall(r"<graphtab\s[^>]*>", page):
+        a = {k: html.unescape(q or bare) for k, q, bare in re.findall(r'(\w+)=(?:"([^"]*)"|([^\s">]+))', tag)}
+        tabs[a.get("gtype", "")] = a
+    return tabs
+
+
+def _taiyo_curve(http, pn: str, tab: dict) -> list:
+    """(x, change %) of the tab's first line; [] when it has no graph."""
+    try:
+        lines = json.loads(tab.get("ginfolist") or "[]")
+        if not lines:
+            return []
+        keys = ("productNo", "lineType", "lineColor", "graphNo", "lineVisible", "productVisible")
+        info = ":::".join(str(v).lower() if isinstance(v := lines[0][k], bool) else str(v) for k in keys)
+        r = http.post(f"{TAIYO_URL}/graphRest", data={
+            "cid": "C", "productNoList": pn, "tabidx": tab["tab_idx"], "gtype": tab["gtype"],
+            **{f"{a}axis{m}auto": "true" for a in "xy" for m in ("min", "max")},
+            **{f"{a}axis{m}": "NaN" for a in "xy" for m in ("min", "max")},
+            "xaxisunit": tab.get("xaxisunit", ""), "yaxixunit": tab.get("yaxisunit", ""),   # sic
+            "xaxistypelog": "false", "yaxistypelog": "false", "xaxisaddline": "false",
+            "ginfodatas": info, "legend": "false", "evname": "Apply", "zoomscore": "1"})
+        r.raise_for_status()
+        rows = json.loads(r.json()["graphChartData"])
+        x = next(k for k in rows[0] if k.endswith("#x"))
+        return [(p[x], p[x[:-1] + "y"]) for p in rows if p.get(x) and p.get(x[:-1] + "y")]
+    except (KeyError, IndexError, TypeError, StopIteration, json.JSONDecodeError) as e:
+        raise FormatChanged("Taiyo Yuden graphRest") from e
+
+
+def fetch_taiyo(http, mpn: str, temps_c) -> dict:
+    def tabs(pn):
+        r = http.get(f"{TAIYO_URL}/charactericticGraph", params={"cid": "C", "u": "M", "productNoList": pn})
+        r.raise_for_status()
+        return _taiyo_tabs(r.text)
+
+    pn, hint = mpn, ""
+    graphs = tabs(pn)
+    if not graphs:   # unknown, or renamed
+        r = http.get(f"{TAIYO_URL}/detail", params={"pn": mpn, "u": "M"})
+        r.raise_for_status()
+        part = r.text.partition('id="linkContent"')[2].partition("</table>")[0]
+        new = list(dict.fromkeys(re.findall(r"detail\?pn=([A-Za-z0-9-]+)", part)))
+        if not new:   # the title of a known part names its category
+            known = re.search(r"<title>[^|<]*\|\s*[^|<\s][^|<]*\|", r.text)
+            return {"status": "no_curves" if known else "not_found"}
+        if len(new) > 1:
+            return {"status": "not_found", "hint": f"renamed; choose one of the new part numbers: {', '.join(new)}"}
+        pn, hint = new[0], f"{mpn} was renamed; curves of {new[0]}"
+        graphs = tabs(pn)
+    src = f"Taiyo Yuden TY-COMPAS {pn}"
+    curves: dict = {}
+    for gtype, key, unit in (("CDCBA", "C_bias", "V"), ("CTCCP", "C_temp", "C")):
+        xy = _taiyo_curve(http, pn, graphs[gtype]) if gtype in graphs else []
+        if len(xy) >= 2:
+            line = json.loads(graphs[gtype]["ginfolist"])[0].get("lineName", "")
+            curves[key] = _curve(xy, unit, line, src, "vendor")
+    return {"status": "fetched" if curves else "no_curves", "vendor_pn": pn, **({"hint": hint} if hint else {}),
+            "source_url": f"{TAIYO_URL}/detail?pn={pn}&u=M", "curves": curves}
+
+
+# ---- CSV downloaded by the user ------------------------------------------ #
+
+
+def _number(text: str) -> float | None:
+    try:
+        return float(text.strip())
+    except ValueError:
+        return None
+
+
+def parse_csv(path: Path) -> tuple[str, dict]:
+    """("C_bias" | "C_temp", CURVE) from a CSV with a header row and columns for
+    the DC bias or the temperature and for the capacitance (F, uF, ... or %)."""
+    raw = Path(path).read_bytes()
+    try:
+        text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp932", errors="replace")
+    sep = max(",;\t", key=text.count)
+    rows = [[c.strip() for c in r] for r in csv.reader(text.splitlines(), delimiter=sep)]
+
+    def fail(why):
+        raise ValueError(f"{Path(path).name}: {why}. Expected a header row such as 'DC Bias [V],Capacitance [uF]' "
+                         "or 'Temperature [degC],Capacitance Change [%]' and rows of numbers")
+    numeric = [i for i, r in enumerate(rows) if len(r) > 1 and sum(_number(c) is not None for c in r) > 1]
+    if not numeric or numeric[0] == 0:
+        fail("no table with a header found")
+    head = [c.lower() for c in rows[numeric[0] - 1]]
+
+    def column(pattern, skip=None):
+        return next((i for i, c in enumerate(head) if i != skip and re.search(pattern, c)), None)
+    t, v = column(r"temp|deg ?c|°c|℃"), column(r"bias|volt|[\[(/]\s*v(dc)?\s*[\])]?$")
+    if (t is None) == (v is None):
+        fail("the x axis is neither clearly a DC bias nor a temperature")
+    x = v if t is None else t
+    y = column(r"%", x)
+    percent = y is not None
+    if y is None:
+        y = column(r"cap|[\[(]\s*[pnuµμm]?f\s*[\])]", x)
+    if y is None:
+        fail("no capacitance column")
+    xy = [(a, b) for i in numeric if len(rows[i]) > max(x, y)
+          and (a := _number(rows[i][x])) is not None and (b := _number(rows[i][y])) is not None]
+    key, ref = ("C_bias", 0.0) if t is None else ("C_temp", 25.0)
+    xy.sort()
+    if len(xy) < 2 or not xy[0][0] - 1e-9 <= ref <= xy[-1][0]:
+        fail(f"the curve does not include {ref:g} {'V' if t is None else 'degC'}")
+    (x0, y0), (x1, y1) = next(((a, b) for a, b in zip(xy, xy[1:]) if a[0] <= ref <= b[0] and b[0] > a[0]))
+    base = y0 + (y1 - y0) * (ref - x0) / (x1 - x0)
+    if not percent:
+        if base <= 0:
+            fail("the capacitance is not positive")
+        xy = [(a, 100 * (b / base - 1)) for a, b in xy]
+    elif base > 50:      # retained share, not change
+        xy = [(a, b - 100) for a, b in xy]
+    if not all(-100.5 <= b <= 100 for _, b in xy):
+        fail("the capacitance changes by more than 100 %")
+    return key, _curve(xy, "V" if t is None else "C", rows[numeric[0] - 1][y], f"CSV {Path(path).name}", "vendor")
+
+
+def import_csv(ds_dir: Path, mpn: str, files: list[str], manufacturer: str = "") -> dict:
+    """The record of `mpn` with the curves of `files` added, saved."""
+    rec = load(ds_dir, mpn) or {"mpn": mpn, "vendor": manufacturer or "csv"}
+    curves = dict(parse_csv(Path(f).expanduser()) for f in files)
+    rec = {**rec, "status": "fetched", "curves": {**(rec.get("curves") or {}), **curves}}
+    save(ds_dir, rec)
+    return rec
+
+
 FETCHERS = {"murata": fetch_murata, "samsung": fetch_samsung, "kemet": fetch_kemet,
-            "avx": fetch_avx}
+            "avx": fetch_avx, "taiyo": fetch_taiyo}
 
 
 def fetch(mpn: str, manufacturer: str = "", temps_c=DEFAULT_TEMPS_C, http=None) -> dict:
@@ -326,7 +475,8 @@ def fetch(mpn: str, manufacturer: str = "", temps_c=DEFAULT_TEMPS_C, http=None) 
     vendor = vendor_for(mpn, manufacturer)
     if vendor is None:
         return {"mpn": mpn, "status": "unsupported",
-                "hint": "only Murata, Samsung, KEMET and Kyocera AVX are fetched; extract the "
+                "hint": "only Murata, Samsung, KEMET, Kyocera AVX and Taiyo Yuden are fetched; for a TDK part "
+                        "download its CSV and use import_csv, else extract the "
                         "curve from the datasheet (curves.C_bias / C_temp) instead"}
     http = http or _Http()
     try:

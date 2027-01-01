@@ -124,6 +124,41 @@ def parse_drill(path: Path) -> dict:
                           if xs else None)}
 
 
+def _d356_name(name: str) -> str:
+    """A net name as KiCAD writes it to a D-356 file: upper case, no spaces or non-ASCII."""
+    return re.sub(r"[^!-~]", "?", name).upper()
+
+
+def parse_d356(path: Path) -> set[str]:
+    """Nets with a test point in an IPC-D-356 file, `P  NNAME` aliases resolved."""
+    alias, nets = {}, set()
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("P  NNAME"):
+            alias[line[8:13].strip()] = line[14:].strip()
+        elif line[:1] == "3" and line[1:3] in ("17", "27", "07"):
+            nets.add(line[3:17].strip())
+    return {_d356_name(alias.get(n, n)) for n in nets} - {"", "N/C"}
+
+
+def check_d356(path: Path, board_file: Path) -> tuple[dict, list[dict]]:
+    """The nets of the D-356 netlist against those of the board."""
+    from kicad_claude.adapters import pcb_netlist, sch_io
+
+    tree = sch_io.parse_file(board_file)
+    board = {n for p in pcb_netlist.list_pads(tree)
+             if (n := _d356_name(p["net_name"])) and any(x.endswith(".Cu") for x in p["layers"])}
+    nets = parse_d356(path)
+    # names over 58 characters are cut in the file, so they cannot be compared
+    missing, extra = (sorted(n for n in x if len(n) < 58) for x in (board - nets, nets - board))
+    found = []
+    if missing or extra:
+        found.append(_f("error", "GB-NETLIST", f"{path.name} has {len(nets)} nets, the board has {len(board)} with a pad: "
+                        + "; ".join(f"{what} {', '.join(x[:8])}{' …' if len(x) > 8 else ''}" for what, x in
+                                    (("not in the file:", missing), ("not on the board:", extra)) if x)
+                        + ". The fab would test against the wrong netlist: export d356 again."))
+    return {"file": str(path), "nets": len(nets), "board_nets": len(board)}, found
+
+
 def analyze(folder: Path, preset_rules: dict | None = None, board_file: Path | None = None) -> dict:
     folder = Path(folder)
     files = sorted(p for p in folder.iterdir() if p.is_file())
@@ -217,6 +252,11 @@ def analyze(folder: Path, preset_rules: dict | None = None, board_file: Path | N
             findings.append(_f("warning", "GB-STALE", f"{len(stale)} Gerber(s) are older than "
                                f"{Path(board_file).name} (saved {mt.isoformat(timespec='seconds')}): "
                                "re-export before ordering.", files=stale))
+        d356 = sorted([*folder.glob("*.d356"), *(folder.parent.glob("*.d356") if folder.name == "gerbers" else ())])
+        named = [p for p in d356 if p.stem == Path(board_file).stem] or d356[:1]
+        if named:
+            result["d356"], found = check_d356(named[0], Path(board_file))
+            findings += found
     order = {"error": 0, "warning": 1, "info": 2}
     findings.sort(key=lambda f: (order[f["severity"]], f["rule"]))
     result["findings"] = findings

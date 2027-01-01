@@ -1,7 +1,8 @@
 """Autorouting tools.
 
 Tools:
-    autoroute_pcb     — full pipeline: export DSN → run Freerouting → import SES
+    autoroute_pcb     — full pipeline: export DSN → run Freerouting → import SES,
+                        or KiCadRoutingTools on the board itself (engine="krt")
     export_dsn        — export-only (use the GUI of Freerouting if you want)
     import_ses        — import an existing .ses back into the active PCB
 
@@ -14,11 +15,12 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Literal
 
 from kicad_claude import state
 from kicad_claude.tools.common import on_board
 from kicad_claude.adapters import (
-    freerouting, kicad_cli, kicad_python, pcb_netlist, project_settings, safe_write, sch_io)
+    freerouting, kicad_cli, kicad_python, krt, pcb_netlist, project_settings, safe_write, sch_io)
 
 logger = logging.getLogger("kicad-claude.tools.pcb.routing")
 
@@ -129,19 +131,28 @@ def register(mcp) -> None:
     @on_board
     def autoroute_pcb(
         passes: int = 100,
-        timeout_seconds: float = 300.0,
+        timeout_seconds: float | None = None,
         threads: int | None = None,
         check_after: bool = True,
         route_pour_nets: bool = False,
         widen_to_min: bool = False,
+        engine: Literal["freerouting", "krt"] = "freerouting",
     ) -> dict:
-        """Autoroute: export DSN -> Freerouting -> import SES. `check_after`
-        refills zones and reports what is still open (`after_import`, the
-        number to trust). Pads of a pour's net beyond the pour stay unrouted
-        (`pour_guard`); `route_pour_nets=True` routes pour nets as signals.
-        `widen_to_min=True` widens tracks below the board minimum.
+        """Autoroute. `engine="krt"` (KiCadRoutingTools): slower, keeps board
+        rules, may add power zones. Trust `after_import`: what stays open after
+        a zone refill (`check_after`). Freerouting leaves pads beyond their
+        net's pour unrouted (`pour_guard`); `route_pour_nets` routes pour nets
+        as signals. `widen_to_min` widens tracks below the minimum.
 
         Details:
+
+        `engine="krt"` routes a copy of the board with the project's own net
+        classes and minimums, parts kept in place, and writes the result only
+        when nothing but unlocked tracks and added zones differs (`changes`).
+        It stops before routing when it would redraw an existing plane, and it
+        may reroute unlocked tracks: lock the ones to keep. `passes`, `threads`
+        and `route_pour_nets` are Freerouting's. `timeout_seconds` defaults to
+        300 (Freerouting) or 900 (krt).
 
         `passes` is Freerouting's `router.autorouter.max_passes` (higher =
         better routes, slower); `timeout_seconds` hard-kills it; `threads`
@@ -169,31 +180,66 @@ def register(mcp) -> None:
             raise ValueError("widen_to_min needs check_after=True: the wider tracks "
                              "must be checked by DRC")
         pcb_path = state.get_active_board_path()
-        dsn_path = pcb_path.with_suffix(".dsn")
-        ses_path = pcb_path.with_suffix(".ses")
+        if engine == "krt":
+            if route_pour_nets or threads is not None or passes != 100:
+                raise ValueError("passes, threads and route_pour_nets are Freerouting's; "
+                                 "engine='krt' does not use them")
+            safe_write.check_not_locked(pcb_path)       # before minutes of routing
+            original = pcb_path.read_bytes()
+            route_result = krt.route(pcb_path, timeout_seconds=timeout_seconds or 900.0)
 
-        # 1) Export DSN (pour nets: guard, or route them as signals)
-        guard = pcb_netlist.pads_outside_pours(sch_io.parse_file(pcb_path))
-        if route_pour_nets:
-            pours_left_out = export_dsn_without_pours(pcb_path, dsn_path)
+            def _import():
+                if pcb_path.read_bytes() != original:
+                    raise RuntimeError(f"{pcb_path} changed while it was being routed; "
+                                       "the routing was not written")
+                sch_io.write_file(pcb_path, route_result["tree"])
+            report = {"changes": route_result["changes"], "stats": route_result["stats"],
+                      "krt_stdout_tail": route_result["stdout_tail"]}
         else:
-            pours_left_out = 0
-            kicad_python.export_dsn(pcb_path, dsn_path)
+            dsn_path = pcb_path.with_suffix(".dsn")
+            ses_path = pcb_path.with_suffix(".ses")
 
-        # 2) Run Freerouting
-        route_result = freerouting.route(
-            dsn_path,
-            ses_path,
-            passes=passes,
-            threads=threads,
-            timeout_seconds=timeout_seconds,
-        )
+            # 1) Export DSN (pour nets: guard, or route them as signals)
+            guard = pcb_netlist.pads_outside_pours(sch_io.parse_file(pcb_path))
+            if route_pour_nets:
+                pours_left_out = export_dsn_without_pours(pcb_path, dsn_path)
+            else:
+                pours_left_out = 0
+                kicad_python.export_dsn(pcb_path, dsn_path)
+
+            # 2) Run Freerouting
+            route_result = freerouting.route(
+                dsn_path,
+                ses_path,
+                passes=passes,
+                threads=threads,
+                timeout_seconds=timeout_seconds or 300.0,
+            )
+
+            def _import():
+                kicad_python.import_ses(pcb_path, ses_path)
+            report = {
+                "dsn_path": str(dsn_path),
+                "ses_path": str(ses_path),
+                "passes": passes,
+                "pour_guard": {
+                    "pads_outside_pours": guard,
+                    "route_pour_nets": route_pour_nets,
+                    "pours_left_out_of_dsn": pours_left_out,
+                    **({"warning": "Freerouting treats a pour as a plane: these pads "
+                        "stay unrouted. Extend the pour, or rerun with route_pour_nets=True."}
+                       if guard and not route_pour_nets else {}),
+                },
+                "stats": route_result["stats"],
+                "freerouting_returncode": route_result["returncode"],
+                "freerouting_stdout_tail": route_result["stdout_tail"],
+            }
 
         narrow: dict = {}
 
-        # 3) Backup, import SES back into the PCB, refill zones
+        # 3) Backup, bring the routing into the PCB, refill zones
         def _import_and_check():
-            kicad_python.import_ses(pcb_path, ses_path)
+            _import()
             if not check_after:
                 return None
             try:
@@ -239,20 +285,8 @@ def register(mcp) -> None:
 
         return {
             "pcb_path": str(pcb_path),
-            "dsn_path": str(dsn_path),
-            "ses_path": str(ses_path),
-            "passes": passes,
-            "pour_guard": {
-                "pads_outside_pours": guard,
-                "route_pour_nets": route_pour_nets,
-                "pours_left_out_of_dsn": pours_left_out,
-                **({"warning": "Freerouting treats a pour as a plane: these pads "
-                    "stay unrouted. Extend the pour, or rerun with route_pour_nets=True."}
-                   if guard and not route_pour_nets else {}),
-            },
-            "stats": route_result["stats"],
+            "engine": engine,
+            **report,
             "after_import": after,
-            "freerouting_returncode": route_result["returncode"],
-            "freerouting_stdout_tail": route_result["stdout_tail"],
             "backup": str(backup) if backup else None,
         }

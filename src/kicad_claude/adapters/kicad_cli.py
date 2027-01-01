@@ -418,6 +418,35 @@ def export_pos(
     }
 
 
+def _export_file(kind: str, pcb_path: Path, output_path: Path, extra: list[str], timeout: float) -> dict:
+    output_path = Path(output_path).expanduser().resolve()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _run(["pcb", "export", kind, *extra, "-o", str(output_path),
+          str(Path(pcb_path).expanduser().resolve())], timeout=timeout)
+    if not output_path.is_file():
+        raise KicadCliError(f"{kind} file was not created at {output_path}")
+    return {"output_path": str(output_path), "size_bytes": output_path.stat().st_size}
+
+
+def export_d356(pcb_path: Path, output_path: Path, *, timeout: float = 60.0) -> dict:
+    """`kicad-cli pcb export ipcd356`: the netlist for the bare-board electrical test."""
+    return _export_file("ipcd356", pcb_path, output_path, [], timeout)
+
+
+def export_ipc2581(pcb_path: Path, output_path: Path, *, version: str = "C", units: str = "mm",
+                   mpn_field: str = "MPN", manufacturer_field: str = "Manufacturer",
+                   timeout: float = 180.0) -> dict:
+    """`kicad-cli pcb export ipc2581`: the whole board in one XML file."""
+    if version not in ("B", "C"):
+        raise KicadCliError(f"version must be B/C (got {version!r})")
+    if units not in ("mm", "in"):
+        raise KicadCliError(f"units must be mm/in (got {units!r})")
+    return {**_export_file("ipc2581", pcb_path, output_path,
+                           ["--version", version, "--units", units, "--bom-col-mfg-pn", mpn_field,
+                            "--bom-col-mfg", manufacturer_field], timeout),
+            "version": version, "units": units}
+
+
 def export_bom(
     sch_path: Path,
     output_path: Path,

@@ -33,7 +33,7 @@ from kicad_claude.adapters.sch_io import (
     is_call,
 )
 from kicad_claude.adapters import pcb_editor
-from kicad_claude.adapters.sch_netlist import _Union, _on_segment
+from kicad_claude.adapters.sch_netlist import _Union
 from kicad_claude.utils.geometry import round_mm
 from kicad_claude.utils.kicad_strings import normalize_name
 
@@ -482,9 +482,9 @@ def build_connectivity(tree: list) -> dict:
     for track in tracks:
         by_layer_net.setdefault((track["layer"], track["net_name"]), []).append(track)
     for group in by_layer_net.values():
-        for i, track in enumerate(group):
+        for track in group:
             for end in (track["start"], track["end"]):
-                for other in group[i + 1:]:
+                for other in group:
                     if end in (other["start"], other["end"]):
                         continue  # already one key
                     reach = (track["width_mm"] + other["width_mm"]) / 2.0 + 1e-4
@@ -497,10 +497,13 @@ def build_connectivity(tree: list) -> dict:
         keys = [("cu", layer, via["point"]) for layer in via["layers"]]
         for k in keys[1:]:
             uf.union(keys[0], k)
-        # A via lands mid-track as often as at an end.
+        # As KiCAD joins them: the via's centre lies in the track, or an end of
+        # the track lies in the via, on its centre or not.
         for track in tracks:
             if track["layer"] in via["layers"] and track["net_name"] == via["net_name"]:
-                if _on_segment(via["point"], track["start"], track["end"]):
+                ends = (track["start"], track["end"])
+                if (_point_segment_distance(via["point"], *ends) <= track["width_mm"] / 2.0 + 1e-4
+                        or min(math.dist(via["point"], e) for e in ends) <= via["radius_mm"] + 1e-4):
                     uf.union(("cu", track["layer"], track["start"]),
                              ("cu", track["layer"], via["point"]))
 

@@ -648,3 +648,34 @@ def test_relief_without_spokes_does_not_connect_a_large_pad():
     res = pn.list_unrouted(tree)
     assert res["count"] == 1
     assert {res["unrouted"][0]["from"]["ref"], res["unrouted"][0]["to"]["ref"]} == {"Q1", "C1"}
+
+
+# ===== Joints that are not on a shared point =============================== #
+
+_JOINT_BOARD = """(kicad_pcb (version 20260206) (generator "pcbnew")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+  (footprint "T:R" (layer "F.Cu") (uuid "f1") (at 10 10 0)
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "A") (uuid "p1")))
+  (footprint "T:R" (layer "{0}") (uuid "f2") (at 20 20 0)
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "{0}") (net "A") (uuid "p2")))
+  {1})"""
+
+
+def _seg(x1, y1, x2, y2, layer="F.Cu"):
+    return f'(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.2) (layer "{layer}") (net "A"))'
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_a_t_joint_counts_in_either_file_order(flip):
+    tracks = [_seg(10, 10, 20, 10), _seg(15, 10, 20, 20)]      # the second ends on the first
+    tree = sexpdata.loads(_JOINT_BOARD.format("F.Cu", " ".join(tracks[::-1] if flip else tracks)))
+    assert pn.list_unrouted(tree)["count"] == 0
+
+
+@pytest.mark.parametrize("gap, missing", [(0.2, 0), (0.35, 1)])
+def test_a_track_ending_off_centre_in_a_via_is_joined(gap, missing):
+    tree = sexpdata.loads(_JOINT_BOARD.format("B.Cu", " ".join([
+        _seg(10, 10, 15 - gap, 10),
+        '(via (at 15 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A"))',
+        _seg(15, 10, 20, 20, "B.Cu")])))
+    assert pn.list_unrouted(tree)["count"] == missing

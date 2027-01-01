@@ -355,10 +355,11 @@ def register(mcp) -> None:
         parts: list[str] | None = None,
         temps_c: list[float] | None = None,
         refresh: bool = False,
+        import_csv: dict[str, list[str]] | None = None,
     ) -> dict:
         """Capacitor DC-bias / temperature curves from Murata, Samsung, KEMET,
-        Kyocera AVX, cached for the reviews. `parts`: refs or MPNs (default: every C with
-        an MPN).
+        Kyocera AVX, Taiyo Yuden, cached for the reviews. `parts`: refs or MPNs (default: every C with
+        an MPN). `import_csv`: {MPN: [files]}, curves you downloaded (TDK).
 
         Details:
 
@@ -366,17 +367,23 @@ def register(mcp) -> None:
         (default 85, 105, 125): extra DC-bias curves measured at those
         temperatures (Murata; skipped past the dielectric's limit). Sources:
         Murata SimSurfing, Samsung Component Library, KEMET K-SIM, Kyocera AVX
-        SpiCAT. Sends only
+        SpiCAT, Taiyo Yuden TY-COMPAS. Sends only
         the MPN. The vendor comes from the Manufacturer field, else
         the MPN prefix (GRM/GCM/... Murata, CL.. Samsung, C0805C... KEMET,
-        KGM.. / 0805YD106KAT2A AVX);
-        others (TDK blocks automated clients) are `unsupported`: extract
-        `curves.C_bias` / `C_temp` from the datasheet instead. Status per
+        KGM.. / 0805YD106KAT2A AVX, EMK212.. / MSASE21.. Taiyo Yuden, which
+        has curves for its new part numbers only: an old one is looked up,
+        see `hint`);
+        others are `unsupported`: extract
+        `curves.C_bias` / `C_temp` from the datasheet instead.
+        TDK blocks automated clients: download the part's CSV in a browser and
+        pass it as `import_csv`; with it, only those MPNs are handled. One file
+        per curve, with a header row: DC bias [V] or temperature [degC], and
+        capacitance (F, uF, ... or %), scaled to 0 V or 25 degC. Status per
         MPN: fetched, cached, no_curves, not_found, unsupported, error
         (`format changed` when a vendor's response no longer parses: the
         endpoints are the vendors' web-tool back ends, not public APIs).
         Murata and Samsung curves are measured, KEMET's come from its model,
-        AVX does not say (`method`: measured / model / vendor). Stored y is the retained share: C_bias 100 % at 0 V,
+        AVX, Taiyo Yuden and a CSV do not say (`method`: measured / model / vendor). Stored y is the retained share: C_bias 100 % at 0 V,
         C_temp 100 % at 25 °C, C_bias_at[T] DC bias measured at T °C.
         `retained_pct` samples C_bias at 25 / 50 / 100 % of its voltage span.
         Used by: PDN bank (`review_emc`), `simulate_*` DC-bias derating,
@@ -386,7 +393,9 @@ def register(mcp) -> None:
 
         ds_dir = _ds_dir("")
         nl = power_review.parse_netlist(project_netlist(""))
-        want = set(clean(parts))
+        if import_csv and (parts or refresh):
+            raise ValueError("import_csv cannot be combined with parts or refresh")
+        want = set(import_csv or clean(parts))
         wanted: dict[str, dict] = {}
         for ref, comp in sorted(nl.components.items(), key=lambda kv: _natural(kv[0])):
             mpn = (comp["fields"].get("MPN") or "").strip()
@@ -402,8 +411,11 @@ def register(mcp) -> None:
         http = None
         out = {}
         for mpn, w in wanted.items():
-            rec = None if refresh else cap_curves.load(ds_dir, mpn)
-            status = "cached" if rec else None
+            if import_csv and (mpn in import_csv):
+                rec, status = cap_curves.import_csv(ds_dir, mpn, import_csv[mpn], w["manufacturer"]), "imported"
+            else:
+                rec = None if refresh else cap_curves.load(ds_dir, mpn)
+                status = "cached" if rec else None
             if rec is None:
                 http = http or cap_curves._Http()
                 rec = cap_curves.fetch(mpn, w["manufacturer"], temps, http)

@@ -42,13 +42,14 @@ def _kill_tree(pid: int) -> None:
             pass
 
 
-def run_tree(cmd: list[str], cwd: Path, timeout: float) -> int:
-    """Run `cmd` in its own process group with output to the null device;
-    on timeout (or any error) kill the whole tree and re-raise."""
+def run_tree(cmd: list[str], cwd: Path, timeout: float, log: Path | None = None) -> int:
+    """Run `cmd` in its own process group with output to `log` (default: the null
+    device); on timeout (or any error) kill the whole tree and re-raise."""
     iso = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
            else {"start_new_session": True})
-    with subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, **iso) as proc:
+    with open(log or os.devnull, "wb") as sink, \
+            subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=sink,
+                             stderr=subprocess.STDOUT, **iso) as proc:
         try:
             return proc.wait(timeout=timeout)
         except BaseException:
